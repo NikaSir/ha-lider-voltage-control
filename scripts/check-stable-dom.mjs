@@ -236,8 +236,8 @@ flushFrames();
 if (livePatches !== 1) throw new Error("coalesced hass updates must patch the mounted DOM once");
 
 panel._versionCaption = { textContent: "UI v0.8.14 / —" };
-panel.panel = { config: { integration_version: "0.8.12-beta004" } };
-if (panel._versionCaption.textContent !== "UI v0.8.14 / 0.8.12-beta004") {
+panel.panel = { config: { integration_version: "0.8.12-beta005" } };
+if (panel._versionCaption.textContent !== "UI v0.8.14 / 0.8.12-beta005") {
   throw new Error("late panel config must update the full version line in place");
 }
 
