@@ -1,3 +1,7 @@
+## 0.8.12-beta005 / UI 0.8.14 — 2026-11-29
+
+- Update the Home Assistant Marketplace icon for light and dark themes.
+
 ## Repository audit maintenance — 2026-10-17
 
 - Require the HERO regression through the existing validate gate; preserve the separately required HACS and Hassfest contexts.
