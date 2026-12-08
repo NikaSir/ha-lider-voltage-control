@@ -4,8 +4,9 @@
 
 - `main` is the canonical source branch, and accepted changes reach it through reviewed pull requests after required checks pass.
 - The integration manifest is the version source of truth; panel metadata identifies the UI version.
-- At the 2026-09-14 audit baseline, this repository had no Git tags or GitHub Releases. Existing documentation described updates from `main` through a custom HACS repository.
-- End-to-end acceptance that HACS exposes and installs the current `main` state was not performed by that audit. A merged commit is accepted source, not confirmed user delivery, until verification succeeds in the target Home Assistant installation.
+- The latest published beta is [`0.8.12-beta005`](https://github.com/NikaSir/ha-lider-voltage-control/releases/tag/0.8.12-beta005), published on 2026-11-29 with UI `0.8.14`. The tag points to [`b75c786`](https://github.com/NikaSir/ha-lider-voltage-control/commit/b75c786e5eb2f86bba1cb34ccc8305adb92297c0) and matches the manifest at that commit.
+- The beta uses the GitHub-generated source archive. `hacs.json` does not require an uploaded ZIP.
+- At the 2026-09-14 audit baseline, this repository had no Git tags or GitHub Releases. At that time the documented channel was the main branch of the custom HACS repository.
 
 ## Approved publication model
 
@@ -17,7 +18,7 @@ The approved target is **beta → user verification → stable**:
 4. Verify phase loss and recovery, stale-data behavior, the Recorder views, refresh feedback, mobile geometry, navigation and the installed bundle.
 5. After acceptance, prepare the stable version in a reviewed PR, rerun its required checks, and publish a matching stable tag. Keep previous published releases immutable and available for rollback.
 
-The first approved beta has now been published; see the verified snapshot below. Automatic publication is not introduced by this documentation update.
+Publish betas manually. The snapshot below records the first beta from September 2026.
 
 ## Rollback
 
@@ -37,7 +38,7 @@ The repository-specific target above is an approved exception to blanket no-Rele
 ## Beta acceptance in Home Assistant
 
 1. Open this custom Integration repository in HACS and enable beta/prerelease versions in its version selection.
-2. Confirm the selected version is `0.8.12-b1`, install it, and restart Home Assistant as required.
+2. Select the current published beta, [`0.8.12-beta005`](https://github.com/NikaSir/ha-lider-voltage-control/releases/tag/0.8.12-beta005), install it, and restart Home Assistant as required.
 3. Confirm the loaded integration version and panel UI version against the selected release; reopen the panel from a cold client/cache.
 4. Verify the fixed header and bottom menu, device selectors, black Refresh button and completion feedback, scrolling, pinch zoom and reset. Verify telemetry updates without a full panel redraw.
 5. Record the installed version, Home Assistant/HACS versions, device/client, checks performed and any errors. Do not mark acceptance complete without this evidence.
