@@ -30,7 +30,7 @@ if ([...bundle.matchAll(/this\._tabButton\("/g)].length !== 5 || bundle.includes
 }
 
 for (const marker of [
-  'const LIDER_UI_VERSION = "0.8.14"',
+  'const LIDER_UI_VERSION = "0.8.15"',
   '.title{text-align:center;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;line-height:1.08}',
   '.title small{display:block;max-width:100%;white-space:nowrap;font-size:clamp(11px',
   'const NIKAS_SHELL_V2_VERSION = "2.1"',
@@ -55,13 +55,10 @@ for (const marker of [
   'class="page loading-page"',
   'this._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика")',
   'this._tabButton("after", "mdi:arrow-right-bold", "После")',
-  '<p>Сеть → LIDER → дом</p>',
   'class="page overview-page"',
   'grid-template-columns:repeat(5,minmax(0,1fr))',
   '--mdc-icon-size:26px',
   '.tabs button small{display:block;flex:0 0 14px;max-width:100%;font-size:12px',
-  '@media (max-width:560px)',
-  '.input-metrics{grid-template-columns:1fr;gap:3px}',
   "V: 'В'",
   "A: 'А'",
   "W: 'Вт'",
@@ -74,10 +71,7 @@ for (const marker of [
   'minmax(0,1fr)',
   '.viewport{position:relative;',
   'overscroll-behavior:none;touch-action:pan-y',
-  '.viewport[data-view=\\"overview\\"]:not(.zoomed){overflow-y:hidden}',
   '.canvas{width:100%;max-width:1280px;height:100%;min-height:100%',
-  '.overview-page{height:100%;min-height:0;grid-template-rows:minmax(0,1fr) auto}',
-  '.overview-page .installation{min-height:0;aspect-ratio:auto}',
   '.tabs{position:relative;',
   'this._hass.callApi("get", historyPath)',
   '&minimal_response&no_attributes&significant_changes_only',
@@ -235,9 +229,9 @@ if (frames.size !== 1) throw new Error("multiple hass updates must coalesce into
 flushFrames();
 if (livePatches !== 1) throw new Error("coalesced hass updates must patch the mounted DOM once");
 
-panel._versionCaption = { textContent: "UI v0.8.14 / —" };
-panel.panel = { config: { integration_version: "0.8.12-beta005" } };
-if (panel._versionCaption.textContent !== "UI v0.8.14 / 0.8.12-beta005") {
+panel._versionCaption = { textContent: "UI v0.8.15 / —" };
+panel.panel = { config: { integration_version: "0.8.12-beta006" } };
+if (panel._versionCaption.textContent !== "UI v0.8.15 / 0.8.12-beta006") {
   throw new Error("late panel config must update the full version line in place");
 }
 
@@ -532,7 +526,7 @@ if (historyWithoutRelatedOutput["after-current"] || historyWithoutRelatedOutput[
   throw new Error("history must omit unverified post-LIDER current and power entities");
 }
 const diagnosticsTab = panel._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика");
-if (!diagnosticsTab.includes('aria-label="Диагностика"') || !diagnosticsTab.includes('<small>Диагн.</small>')) {
+if (!diagnosticsTab.includes('aria-label="Диагностика"') || !diagnosticsTab.includes('<small class="tab-compact">Диагн.</small>')) {
   throw new Error("compact diagnostics label must retain its full accessible name");
 }
 panel._connectionState = () => "unknown";

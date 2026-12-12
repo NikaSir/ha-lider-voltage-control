@@ -70,8 +70,8 @@ jobs:
           import re
           from pathlib import Path
 
-          expected_integration = "0.8.12-beta005"
-          expected_ui = "0.8.14"
+          expected_integration = "0.8.12-beta006"
+          expected_ui = "0.8.15"
           expected_title = "Электросеть"
           manifest = json.loads(Path("custom_components/lider_voltage_control/manifest.json").read_text())
           panel_manifest = json.loads(Path("custom_components/lider_voltage_control/panel_manifest.json").read_text())
@@ -119,9 +119,9 @@ jobs:
           grep -F '"bottom_icon_px": 26' custom_components/lider_voltage_control/panel_manifest.json
           grep -F '"bottom_tabs_single_row": true' custom_components/lider_voltage_control/panel_manifest.json
           grep -F '"bottom_tab_columns": 5' custom_components/lider_voltage_control/panel_manifest.json
-          grep -F '"mobile_input_metrics": "two_stacked_rows"' custom_components/lider_voltage_control/panel_manifest.json
+          grep -F '"phone_composition": "phase_rows_followed_by_ups_history_and_rack"' custom_components/lider_voltage_control/panel_manifest.json
           grep -F 'this._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика")' custom_components/lider_voltage_control/frontend/lider-voltage-control-panel.js
-          grep -F '@media (max-width:560px)' custom_components/lider_voltage_control/frontend/lider-voltage-control-panel.js
+          grep -F '@container nikas-panel (max-width:560px)' custom_components/lider_voltage_control/frontend/lider-voltage-control-panel.js
           grep -F 'grid-template-columns:repeat(5,minmax(0,1fr))' custom_components/lider_voltage_control/frontend/lider-voltage-control-panel.js
           grep -F 'createNikasShellScrollBoundaryGuard' custom_components/lider_voltage_control/frontend/lider-voltage-control-panel.js
           grep -F '"present": false' custom_components/lider_voltage_control/panel_manifest.json

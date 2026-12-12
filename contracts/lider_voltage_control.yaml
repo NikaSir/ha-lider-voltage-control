@@ -3,14 +3,14 @@ kind: LiderVoltageControlContract
 metadata:
   id: lider.voltage_control
   title: Электросеть
-  version: 0.8.14
+  version: 0.8.15
 spec:
   read_only: true
   refresh_action:
     scope: read_only_telemetry
     service: homeassistant.update_entity
     target_selection: existing_related_entities_only
-    history_reload: active_period_only
+    history_reload: active_period_or_overview_preview
     appearance: {light: black_on_white, dark: white_on_dark}
     success: all_required_requests_explicitly_succeeded
     minimum_busy_ms: 900
@@ -50,6 +50,7 @@ spec:
     outer_document_scroll: false
     work_viewport_scroll_chaining: false
   navigation:
+    display_layout: {modes: [auto, phone, desktop], desktop_min_panel_width_px: 900, wide_tabs: header, phone_tabs: bottom}
     primary_tabs: [overview, before, after, history, diagnostics]
     bottom_tab_columns: 5
     bottom_icon_px: 26
@@ -82,15 +83,11 @@ spec:
     apparent_power_total_kva: 22.5
     active_power_total_kw: 18
   overview:
-    fills_work_viewport: true
-    vertical_scroll_at_100_percent: false
-    status_header_separate_from_photo: true
     status_indicators: [connection, freshness]
-    decorative_accent: primary_blue_circle_205px
-    mobile_input_metrics: two_stacked_rows
-    metric_order: [power, voltage]
-    phase_cards_aligned_by_center: true
-    flow_caption: Сеть → LIDER → дом
+    desktop_composition: phase_comparison_table
+    phone_composition: one_card_per_phase
+    history_preview: {card: before-voltage, period: 24h}
+    phase_colors: {A: yellow, B: green, C: red}
     localized_units: {V: В, A: А, W: Вт, Hz: Гц, kWh: kWh}
   points:
     before_stabilizers:
