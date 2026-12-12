@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
@@ -30,7 +31,7 @@ if ([...bundle.matchAll(/this\._tabButton\("/g)].length !== 5 || bundle.includes
 }
 
 for (const marker of [
-  'const LIDER_UI_VERSION = "0.8.19"',
+  'const LIDER_UI_VERSION = "0.8.20"',
   '.title{text-align:center;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;line-height:1.08}',
   '.title small{display:block;max-width:100%;white-space:nowrap;font-size:clamp(11px',
   'const NIKAS_SHELL_V2_VERSION = "2.1"',
@@ -229,9 +230,9 @@ if (frames.size !== 1) throw new Error("multiple hass updates must coalesce into
 flushFrames();
 if (livePatches !== 1) throw new Error("coalesced hass updates must patch the mounted DOM once");
 
-panel._versionCaption = { textContent: "UI v0.8.19 / —" };
-panel.panel = { config: { integration_version: "0.8.12-beta010" } };
-if (panel._versionCaption.textContent !== "UI v0.8.19 / 0.8.12-beta010") {
+panel._versionCaption = { textContent: "UI v0.8.20 / —" };
+panel.panel = { config: { integration_version: "0.8.12-beta011" } };
+if (panel._versionCaption.textContent !== "UI v0.8.20 / 0.8.12-beta011") {
   throw new Error("late panel config must update the full version line in place");
 }
 
@@ -302,7 +303,7 @@ if (recorderSeries["sensor.power_monitor_voltage_a"]?.length !== 2 ||
 }
 const manyPoints = Array.from({ length: 1000 }, (_, index) => ({ time: index, value: index }));
 const sampledPoints = historyPanel._historySamplePoints(manyPoints);
-if (sampledPoints.length !== 360 || sampledPoints[0] !== manyPoints[0] ||
+if (sampledPoints.length > 360 || sampledPoints[0] !== manyPoints[0] ||
     sampledPoints.at(-1) !== manyPoints.at(-1)) {
   throw new Error("history SVG sampling must preserve the first and last factual points");
 }
@@ -314,6 +315,88 @@ if (!graphHtml.includes('class="history-direct-card"') || !graphHtml.includes("<
     !graphHtml.includes("Фаза A") || !graphHtml.includes("В")) {
   throw new Error("autonomous Recorder graph does not expose its factual series");
 }
+
+const voltageConfig = {
+  title: "Напряжение",
+  entities: ["A", "B", "C"].map((phase) => ({
+    entity: `sensor.power_monitor_voltage_${phase.toLowerCase()}`, name: `Фаза ${phase}`, phase,
+  })),
+};
+const duration = historyEnd - historyStart;
+const voltageSeries = {};
+const events = [];
+for (const [phase, { entity }] of voltageConfig.entities.entries()) {
+  const points = Array.from({ length: 720 }, (_, index) => ({
+    time: +historyStart + index * 120_000 + phase * 20_000,
+    value: 230,
+  }));
+  // Both one-sample excursions fell between indices selected by beta010.
+  const firstEvent = 99 + phase * 100;
+  points[firstEvent].value = phase === 1 ? 260 : 175 + phase * 5;
+  points[firstEvent + 2].value = phase === 1 ? 180 : 265 - phase * 5;
+  events.push([points[firstEvent], points[firstEvent + 2]]);
+  if (phase === 0) {
+    points[331].value = 248;
+    points[333].value = 210;
+    events[phase].push(points[331], points[333]);
+  }
+  voltageSeries[entity] = points;
+  const sampled = historyPanel._historySamplePoints(points);
+  assert.ok(events[phase].every((point) => sampled.includes(point)),
+    `brief local extrema must survive for phase ${phase + 1}`);
+  assert.ok(sampled.every((point, index) => index === 0 || point.time > sampled[index - 1].time),
+    "sampling must retain timestamp order when the maximum precedes the minimum");
+}
+const chart = (series, overview = false) => historyPanel._historyGraphHtml(
+  voltageConfig, series, historyStart, historyEnd, overview);
+const plottedPoints = (html) => Array.from(html.matchAll(/<polyline points="([^"]+)"/g),
+  ([, coords]) => coords.split(" "));
+for (const overview of [false, true]) {
+  const traces = plottedPoints(chart(voltageSeries, overview));
+  assert.equal(traces.length, 3);
+  for (const [phase, trace] of traces.entries()) {
+    assert.ok(trace.length <= 360);
+    for (const point of events[phase]) {
+      const x = 34 + (point.time - historyStart) / duration * 582;
+      const y = 18 + (1 - (point.value - 167.8) / 104.4) * 146;
+      assert.ok(trace.includes(`${x.toFixed(1)},${y.toFixed(1)}`),
+        `phase ${phase + 1} must plot its own extrema against the original timestamps`);
+    }
+  }
+}
+
+const phaseA = voltageConfig.entities[0].entity;
+const rawPoints = ["230", "231", "unavailable", "unknown", "0", "", null, "232", "233"]
+  .map((state, index) => ({
+    entity_id: phaseA, state, last_changed: new Date(+historyStart + index * 60_000).toISOString(),
+  })).reverse();
+const parsedGaps = historyPanel._historySeriesByEntity([rawPoints])[phaseA];
+assert.deepEqual(Array.from(parsedGaps, ({ value }) => value), [230, 231, NaN, NaN, 0, NaN, NaN, 232, 233]);
+assert.equal(historyPanel._historySamplePoints(parsedGaps), parsedGaps, "small traces stay intact");
+const gapChart = chart({ [phaseA]: parsedGaps });
+assert.equal(plottedPoints(gapChart).length, 2);
+assert.equal([...gapChart.matchAll(/<circle /g)].length, 1, "an isolated zero is one visible sample");
+
+const withGaps = Array.from({ length: 150_000 }, (_, time) => ({
+  time: +historyStart + time,
+  value: time % 500 < 4 ? NaN : 230,
+}));
+withGaps[25_013].value = 175;
+withGaps[50_011].value = 265;
+const fragmented = historyPanel._historyRuns(historyPanel._historySamplePoints(withGaps));
+assert.ok(fragmented.length > 1 && fragmented.flat().length <= 360);
+assert.ok(fragmented.flat().includes(withGaps[25_013]) && fragmented.flat().includes(withGaps[50_011]));
+assert.ok(fragmented.every((run) => Math.floor((run[0].time - historyStart) / 500) ===
+  Math.floor((run.at(-1).time - historyStart) / 500)), "the limit must never bridge a Recorder gap");
+assert.match(chart({ [phaseA]: withGaps }), /175,0 В — 265,0 В/);
+const dense = withGaps.map(({ time }, index) => ({ time, value: index === 16_187 ? 0 : 232 }));
+assert.match(chart({ [phaseA]: dense }), /0,0 В — 232,0 В/, "a dense yearly trace must render without overflow");
+const shortGap = dense.map((point, index) => index === 16_000 ? { ...point, value: NaN } : point);
+const twoRuns = historyPanel._historyRuns(historyPanel._historySamplePoints(shortGap));
+assert.equal(twoRuns.length, 2);
+assert.equal(twoRuns[0].at(-1), shortGap[15_999]);
+assert.equal(twoRuns[1][0], shortGap[16_001]);
+assert.match(chart({ [phaseA]: [{ time: +historyStart, value: NaN }] }), /Нет записей/);
 
 const singleFlightHistory = new context.Panel();
 singleFlightHistory._view = "history";
@@ -399,6 +482,12 @@ periodCacheHistory._historyCardConfigs = () => ({
 });
 const pendingPeriodRequests = [];
 let periodRecorderCalls = 0;
+let periodGraphBuilds = 0;
+const renderPeriodGraph = periodCacheHistory._historyGraphHtml.bind(periodCacheHistory);
+periodCacheHistory._historyGraphHtml = (...args) => {
+  periodGraphBuilds += 1;
+  return renderPeriodGraph(...args);
+};
 periodCacheHistory._hass = {
   callApi: () => {
     periodRecorderCalls += 1;
@@ -417,15 +506,34 @@ if (periodRecorderCalls !== 4) throw new Error("the new period must start its ow
 periodCacheHistory._historyPeriod = "24h";
 await periodCacheHistory._mountHistoryCards();
 if (periodRecorderCalls !== 4) throw new Error("returning to a completed period must use its cache");
+assert.equal(periodGraphBuilds, 2, "returning to a completed period must reuse its rendered graphs");
 periodCacheHistory._historyPeriod = "7d";
 const resumed7dLoad = periodCacheHistory._mountHistoryCards();
 if (periodRecorderCalls !== 4) throw new Error("returning to an in-flight period must reuse its requests");
 pendingPeriodRequests.splice(0).forEach((resolve) => resolve([]));
 await Promise.all([initial7dLoad, resumed7dLoad]);
+assert.equal(periodGraphBuilds, 4, "each graph is built once, including after switching periods");
 if (periodCacheHistory._historyMountedPeriod !== "7d" ||
     periodCacheHistory._historyLoadingKey !== null) {
   throw new Error("the resumed weekly period must settle without a duplicate Recorder request");
 }
+
+const emptyHistoryHost = { replaceChildren: (node) => { emptyHistoryHost.content = node; } };
+periodCacheHistory._canvas = {
+  querySelector: (selector) => selector === '[data-history-card="before-voltage"]' ? emptyHistoryHost : null,
+  querySelectorAll: (selector) => selector === "[data-history-card]" ? [emptyHistoryHost] : [],
+};
+context.document.createElement = (tag) => {
+  if (tag !== "template") return {};
+  const template = { content: { cloneNode: () => template.innerHTML } };
+  return template;
+};
+await periodCacheHistory._mountHistoryCards();
+assert.match(emptyHistoryHost.content, /Нет записей/);
+periodCacheHistory._historyPeriod = "24h";
+await periodCacheHistory._updateHistoryPeriod();
+assert.match(emptyHistoryHost.content, /Нет записей/, "identical cached charts must replace the loading state");
+delete context.document.createElement;
 
 const timeoutHistory = new context.Panel();
 timeoutHistory._hass = { callApi: () => new Promise(() => {}) };

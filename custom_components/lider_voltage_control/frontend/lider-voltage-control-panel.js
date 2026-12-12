@@ -357,7 +357,7 @@ const PHASES = ["A", "B", "C"];
 const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.19";
+const LIDER_UI_VERSION = "0.8.20";
 const PANEL_TITLE = "Электросеть";
 const RACK_IMAGE = "/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
@@ -1066,6 +1066,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       loading.className = "history-loading";
       loading.textContent = "Загрузка истории…";
       host.replaceChildren(loading);
+      host.liderHistoryHtml = null;
     });
     return this._mountHistoryCards();
   }
@@ -1368,6 +1369,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       this._historyMountedPeriod = loadKey;
       this._canvas.querySelectorAll(".history-loading").forEach((node) => {
         node.textContent = "История Recorder недоступна";
+        node.parentElement.liderHistoryHtml = null;
       });
     } finally {
       if (mountToken === this._historyMountToken && this._historyLoadingKey === loadKey) {
@@ -1382,11 +1384,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     const entries = Object.entries(configs);
     const load = {
       key: loadKey,
-      start,
-      end,
-      configs,
       cards: Object.fromEntries(entries.map(([id]) => [id, { status: "pending" }])),
-      seriesByEntity: {},
       status: "loading",
       promise: null,
     };
@@ -1401,7 +1399,7 @@ class LiderVoltageControlPanel extends HTMLElement {
           const entityIds = [...new Set(config.entities.map((entry) => entry.entity).filter(Boolean))];
           const historyPath = this._historyApiPath(start, end, entityIds);
           const series = this._historySeriesByEntity(await this._historyRequest(historyPath));
-          Object.assign(load.seriesByEntity, series);
+          card.html = this._historyGraphHtml(config, series, start, end);
           card.status = "ready";
         } catch (_err) {
           card.status = "error";
@@ -1427,21 +1425,17 @@ class LiderVoltageControlPanel extends HTMLElement {
         this._historyLoads.get(load.key) !== load ||
         mountToken !== this._historyMountToken || !this._canvas) return;
     const hosts = [];
-    for (const [id, config] of Object.entries(load.configs)) {
+    for (const [id, card] of Object.entries(load.cards)) {
       const host = this._canvas.querySelector('[data-history-card="' + id + '"]');
       if (!host) continue;
-      const status = load.cards[id]?.status;
-      const template = document.createElement("template");
-      if (status === "ready") {
-        template.innerHTML = this._historyGraphHtml(
-          config, load.seriesByEntity, load.start, load.end);
-      } else {
-        template.innerHTML = '<div class="history-loading">' +
-          (status === "error" ? "История Recorder недоступна" : "Загрузка истории…") +
-          '</div>';
-      }
-      host.replaceChildren(template.content.cloneNode(true));
       hosts.push(host);
+      const html = card.status === "ready" ? card.html : '<div class="history-loading">' +
+        (card.status === "error" ? "История Recorder недоступна" : "Загрузка истории…") + '</div>';
+      if (host.liderHistoryHtml === html) continue;
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      host.replaceChildren(template.content.cloneNode(true));
+      host.liderHistoryHtml = html;
     }
     this._historyCards = hosts;
     if (load.status === "complete") this._historyMountedPeriod = load.key;
@@ -1475,22 +1469,73 @@ class LiderVoltageControlPanel extends HTMLElement {
       if (!Array.isArray(rawSeries) || !rawSeries.length) continue;
       const entityId = rawSeries.find((entry) => entry?.entity_id)?.entity_id;
       if (!entityId) continue;
-      result[entityId] = rawSeries.map((entry) => ({
+      const points = rawSeries.map((entry) => ({
         time: Date.parse(entry?.last_changed || entry?.last_updated || ""),
         value: entry?.state == null || String(entry.state).trim() === "" ? NaN : Number(entry.state),
       })).filter((entry) => Number.isFinite(entry.time));
+      if (points.some((point, index) => index > 0 && point.time < points[index - 1].time)) {
+        points.sort((left, right) => left.time - right.time);
+      }
+      result[entityId] = points;
     }
     return result;
   }
 
   _historySamplePoints(points) {
     if (points.length <= HISTORY_MAX_POINTS_PER_SERIES) return points;
-    const sampled = [];
-    for (let index = 0; index < HISTORY_MAX_POINTS_PER_SERIES; index += 1) {
-      const sourceIndex = Math.round(index * (points.length - 1) /
-        (HISTORY_MAX_POINTS_PER_SERIES - 1));
-      sampled.push(points[sourceIndex]);
+    const bucketLimit = Math.floor(HISTORY_MAX_POINTS_PER_SERIES / 4);
+    let runs = 0;
+    let inRun = false;
+    for (const { value } of points) {
+      const isNumeric = Number.isFinite(value);
+      if (isNumeric && !inRun) runs += 1;
+      if (runs > bucketLimit) break;
+      inRun = isNumeric;
     }
+    if (!runs) return [];
+    // Reserve room to close a bucket at each gap whenever every run can fit.
+    const splitAtGaps = runs <= bucketLimit;
+    const bucketCount = splitAtGaps ? bucketLimit - runs + 1 : bucketLimit;
+    const bucketSize = Math.ceil(points.length / bucketCount);
+    const sampled = [];
+    let previous = -1;
+    let first = -1;
+    let last = -1;
+    let low = -1;
+    let high = -1;
+    const flush = () => {
+      if (first < 0) return;
+      for (const index of [first, low, high, last].sort((left, right) => left - right)) {
+        if (index === previous) continue;
+        // A missing state must still break the line when its run shares a bucket.
+        for (let cursor = previous + 1; cursor < index; cursor += 1) {
+          if (Number.isFinite(points[cursor].value)) continue;
+          sampled.push(points[cursor]);
+          break;
+        }
+        sampled.push(points[index]);
+        previous = index;
+      }
+      first = -1;
+    };
+    let bucket = -1;
+    for (let index = 0; index < points.length; index += 1) {
+      const { value } = points[index];
+      if (!Number.isFinite(value)) {
+        if (splitAtGaps) flush();
+        continue;
+      }
+      const nextBucket = Math.floor(index / bucketSize);
+      if (nextBucket !== bucket) {
+        flush();
+        bucket = nextBucket;
+      }
+      if (first < 0) first = low = high = index;
+      if (value < points[low].value) low = index;
+      if (value > points[high].value) high = index;
+      last = index;
+    }
+    flush();
     return sampled;
   }
 
@@ -1499,7 +1544,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       entity: entry.entity,
       name: entry.name,
       color: HISTORY_COLORS[entry.phase] || "var(--primary-color,#03a9d9)",
-      runs: this._historyRuns(seriesByEntity[entry.entity] || []),
+      runs: this._historyRuns(this._historySamplePoints(seriesByEntity[entry.entity] || [])),
     })).filter((entry) => entry.runs.length);
     const values = series.flatMap((entry) => entry.runs.flatMap((run) => run.map(({ value }) => value)));
     const unitEntity = config.entities.find((entry) =>
@@ -1510,16 +1555,17 @@ class LiderVoltageControlPanel extends HTMLElement {
       return '<article class="history-direct-card"><div class="history-chart-head"><h3>' +
         escapeHtml(config.title) + '</h3></div><div class="history-empty">Нет записей за выбранный период</div></article>';
     }
-    let minimum = Math.min(...values);
-    let maximum = Math.max(...values);
-    const padding = maximum === minimum ? Math.max(Math.abs(maximum) * .03, 1) : (maximum - minimum) * .08;
-    minimum -= padding;
-    maximum += padding;
-    const timeSpan = Math.max(1, end.getTime() - start.getTime());
+    const lowest = Math.min(...values);
+    const highest = Math.max(...values);
+    const padding = highest === lowest ? Math.max(Math.abs(highest) * .03, 1) : (highest - lowest) * .08;
+    const minimum = lowest - padding;
+    const maximum = highest + padding;
+    const startTime = start.getTime();
+    const timeSpan = Math.max(1, end.getTime() - startTime);
     const valueSpan = Math.max(1e-9, maximum - minimum);
     const polylines = series.flatMap((entry) => entry.runs.map((run) => {
-      const points = this._historySamplePoints(run).map((point) => {
-        const x = 34 + Math.max(0, Math.min(1, (point.time - start.getTime()) / timeSpan)) * 582;
+      const points = run.map((point) => {
+        const x = 34 + Math.max(0, Math.min(1, (point.time - startTime) / timeSpan)) * 582;
         const y = 18 + (1 - (point.value - minimum) / valueSpan) * 146;
         return x.toFixed(1) + "," + y.toFixed(1);
       });
@@ -1533,8 +1579,8 @@ class LiderVoltageControlPanel extends HTMLElement {
     const legend = series.map((entry) => '<span><i style="--history-color:' + entry.color +
       '"></i>' + escapeHtml(entry.name) + '</span>').join("");
     const heading = '<div class="history-chart-head"><h3>' +
-      escapeHtml(config.title) + '</h3><span>' + escapeHtml(this._historyValue(Math.min(...values), unit)) +
-      ' — ' + escapeHtml(this._historyValue(Math.max(...values), unit)) + '</span></div>';
+        escapeHtml(config.title) + '</h3><span>' + escapeHtml(this._historyValue(lowest, unit)) +
+      ' — ' + escapeHtml(this._historyValue(highest, unit)) + '</span></div>';
     const scale = [maximum, (minimum + maximum) / 2, minimum].map((value) =>
       '<span>' + escapeHtml(this._historyValue(value, unit)) + '</span>').join("");
     const legendHtml = '<div class="history-legend">' + legend + '</div>';
