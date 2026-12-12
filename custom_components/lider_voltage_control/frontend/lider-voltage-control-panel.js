@@ -350,6 +350,8 @@ const TELEMETRY_SNAPSHOT_KEY = "nikas.lider.telemetry_snapshot.v1";
 const DEFAULT_POLL_PERIOD_MS = 30_000;
 const STALE_PERIOD_MULTIPLIER = 3;
 const STATUS_REFRESH_MS = 15_000;
+const OVERVIEW_HISTORY_REFRESH_MS = 5 * 60_000;
+const OVERVIEW_HISTORY_RETRY_MS = 60_000;
 const HISTORY_MAX_POINTS_PER_SERIES = 360;
 const HISTORY_REQUEST_TIMEOUT_MS = 60_000;
 const HISTORY_REQUEST_CONCURRENCY = 2;
@@ -357,7 +359,7 @@ const PHASES = ["A", "B", "C"];
 const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.20";
+const LIDER_UI_VERSION = "0.8.21";
 const PANEL_TITLE = "Электросеть";
 const RACK_IMAGE = "/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
@@ -408,7 +410,8 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._historyMountToken = 0;
     this._historyLoadingKey = null;
     this._historyLoads = new Map();
-    this._overviewHistory = null;
+    this._overviewHistory = { promise: null, html: null, end: null, failed: false, nextRequestAt: 0 };
+    this._overviewVisibilityHandler = () => this._loadOverviewHistory();
     this._telemetrySnapshot = this._loadTelemetrySnapshot();
     this._statusTimer = null;
     this._renderedView = null;
@@ -472,6 +475,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._loadOverviewHistory();
     this._applyRefreshState();
     this._startStatusTimer();
+    document.addEventListener("visibilitychange", this._overviewVisibilityHandler);
     window.removeEventListener("resize", this._resizeHandler);
     window.addEventListener("resize", this._resizeHandler);
   }
@@ -490,7 +494,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._refreshState = "idle";
     this._applyRefreshState();
     this._historyMountToken += 1;
-    this._overviewHistory = null;
+    document.removeEventListener("visibilitychange", this._overviewVisibilityHandler);
     this._layoutResize?.disconnect();
     window.removeEventListener("resize", this._resizeHandler);
     this._removeShellBoundaryGuard?.();
@@ -534,7 +538,10 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._statusTimer = setInterval(() => {
       if (!this.isConnected) return;
       this._syncHeaderIndicators();
-      if (this._view === "overview") this._updateConnectionIndicators();
+      if (this._view === "overview") {
+        this._updateConnectionIndicators();
+        this._loadOverviewHistory();
+      }
     }, STATUS_REFRESH_MS);
   }
 
@@ -866,7 +873,10 @@ class LiderVoltageControlPanel extends HTMLElement {
   async _performRefresh(view, historyPeriod) {
     const requests = [this._requestTelemetryRefresh()];
     if (view === "history") requests.push(this._reloadHistoryPeriod(historyPeriod));
-    if (view === "overview" && this._overviewHistory) requests.push(this._loadOverviewHistory(true));
+    if (view === "overview") {
+      const history = this._loadOverviewHistory(true);
+      if (history) requests.push(history);
+    }
     const results = await Promise.allSettled(requests);
     return results.every((result) => result.status === "fulfilled" && result.value === true);
   }
@@ -1024,7 +1034,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       return true;
     }
     if (current.nodeType !== Node.ELEMENT_NODE) return true;
-    if (current.hasAttribute?.("data-overview-plot") && next.hasAttribute?.("data-overview-plot")) return true;
+    if (current.hasAttribute?.("data-overview-history") && next.hasAttribute?.("data-overview-history")) return true;
     this._syncAttributes(current, next);
     let index = 0;
     while (index < next.childNodes.length) {
@@ -1120,8 +1130,10 @@ class LiderVoltageControlPanel extends HTMLElement {
             PHASES.map((phase) => this._overviewPhase(phase)).join("") +
           '</div></section>' +
         this._lineCard() +
-        '<section class="panel-card overview-history"><h2>Входное напряжение</h2><p>За последние 24 часа</p>' +
-          '<div data-overview-plot aria-live="polite" aria-busy="true"><div class="history-loading">Загрузка истории…</div></div></section>' +
+        '<section class="panel-card overview-history"><h2>Входное напряжение</h2><div data-overview-history>' +
+          '<div class="overview-history-meta"><span>За последние 24 часа</span><span data-overview-history-time></span></div>' +
+          '<div class="overview-history-status" data-overview-history-status role="status"></div>' +
+          '<div data-overview-plot aria-busy="true"><div class="history-loading">Загрузка истории…</div></div></div></section>' +
         '<section class="panel-card overview-equipment"><h2>Стабилизаторы</h2><p>LIDER PS-7500W-30 · 3 шт.</p>' +
           '<div class="rack-photo"><img src="' + RACK_IMAGE + '" ' +
             'alt="Три стабилизатора LIDER PS-7500W-30 на стойке с пофазным байпасом" loading="lazy"></div>' +
@@ -1296,45 +1308,72 @@ class LiderVoltageControlPanel extends HTMLElement {
   }
 
   _loadOverviewHistory(reload = false) {
-    if (this._view !== "overview" || this._loading) return;
-    const host = this._canvas?.querySelector?.("[data-overview-plot]");
-    if (!host) return;
-    let load = this._overviewHistory;
-    if (reload || !load) {
-      const end = new Date();
-      const start = new Date(end.getTime() - 24 * 3_600_000);
+    if (!this.isConnected || this._view !== "overview" || this._loading ||
+        !this._canvas?.querySelector?.("[data-overview-plot]")) return;
+    const load = this._overviewHistory;
+    const now = Date.now();
+    if (!load.promise && document.visibilityState !== "hidden" && (reload || now >= load.nextRequestAt)) {
+      const end = new Date(now);
+      const start = new Date(now - 24 * 3_600_000);
       const config = this._historyCardConfigs({ hours: 24 })["before-voltage"];
       const path = this._historyApiPath(start, end, config.entities.map(({ entity }) => entity));
-      load = { pending: true, html: '<div class="history-loading">Загрузка истории…</div>' };
-      this._overviewHistory = load;
-      this._renderOverviewHistory(load);
-      load.promise = this._historyRequest(path).then((history) => {
-        load.html = this._historyGraphHtml(config, this._historySeriesByEntity(history), start, end, true);
+      load.promise = this._requestOverviewHistory(path).then((history) => {
+        if (!Array.isArray(history)) throw new Error("Invalid Recorder history response");
+        const series = this._historySeriesByEntity(history, start.getTime(), now);
+        load.html = this._historyGraphHtml(config, series, start, end, true);
+        load.end = end;
+        load.failed = false;
+        load.nextRequestAt = now + OVERVIEW_HISTORY_REFRESH_MS;
         return true;
       }).catch(() => {
-        load.html = '<div class="history-loading">История Recorder недоступна</div>';
+        load.failed = true;
+        load.nextRequestAt = Date.now() + OVERVIEW_HISTORY_RETRY_MS;
         return false;
       }).finally(() => {
-        load.pending = false;
-        this._renderOverviewHistory(load);
+        load.promise = null;
+        this._renderOverviewHistory();
       });
-    } else {
-      this._renderOverviewHistory(load);
     }
+    this._renderOverviewHistory();
     return load.promise;
   }
 
-  _renderOverviewHistory(load) {
-    if (this._overviewHistory !== load || this._view !== "overview") return;
+  async _requestOverviewHistory(path) {
+    const hass = this._hass;
+    if (typeof hass?.callApiRaw !== "function") return hass.callApi("get", path);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), HISTORY_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await hass.callApiRaw("GET", path, undefined, undefined, controller.signal);
+      if (!response.ok) throw new Error("Recorder history request failed");
+      return await response.json();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  _renderOverviewHistory() {
+    if (!this.isConnected || this._view !== "overview") return;
     const plot = this._canvas?.querySelector("[data-overview-plot]");
     if (!plot) return;
-    if (plot.getAttribute("aria-busy") !== String(load.pending)) {
-      plot.setAttribute("aria-busy", String(load.pending));
+    const load = this._overviewHistory;
+    const busy = String(Boolean(load.promise));
+    if (plot.getAttribute("aria-busy") !== busy) plot.setAttribute("aria-busy", busy);
+    const html = load.html ?? '<div class="history-loading">' +
+      (load.failed ? "История Recorder недоступна" : "Загрузка истории…") + '</div>';
+    if (plot.liderHistoryHtml !== html) {
+      plot.innerHTML = html;
+      plot.liderHistoryHtml = html;
     }
-    if (plot.liderHistoryHtml !== load.html) {
-      plot.innerHTML = load.html;
-      plot.liderHistoryHtml = load.html;
+    const time = this._canvas.querySelector("[data-overview-history-time]");
+    if (time && load.end && time.liderHistoryEnd !== load.end) {
+      time.innerHTML = 'История по <time datetime="' + load.end.toISOString() + '">' +
+        escapeHtml(this._historyDateLabel(load.end)) + '</time>';
+      time.liderHistoryEnd = load.end;
     }
+    const status = this._canvas.querySelector("[data-overview-history-status]");
+    const message = load.failed && load.end ? "Не удалось обновить историю" : "";
+    if (status && status.textContent !== message) status.textContent = message;
   }
 
   async _mountHistoryCards() {
@@ -1463,7 +1502,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       "&minimal_response&no_attributes&significant_changes_only";
   }
 
-  _historySeriesByEntity(history) {
+  _historySeriesByEntity(history, start = -Infinity, end = Infinity) {
     const result = {};
     for (const rawSeries of Array.isArray(history) ? history : []) {
       if (!Array.isArray(rawSeries) || !rawSeries.length) continue;
@@ -1472,7 +1511,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       const points = rawSeries.map((entry) => ({
         time: Date.parse(entry?.last_changed || entry?.last_updated || ""),
         value: entry?.state == null || String(entry.state).trim() === "" ? NaN : Number(entry.state),
-      })).filter((entry) => Number.isFinite(entry.time));
+      })).filter(({ time }) => Number.isFinite(time) && time >= start && time <= end);
       if (points.some((point, index) => index > 0 && point.time < points[index - 1].time)) {
         points.sort((left, right) => left.time - right.time);
       }
@@ -2465,6 +2504,8 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".app[data-layout=wide] :is(.scene-reading,.scene-power) b{font-size:clamp(18px,2cqi,24px)}",
       ".app :is(.tabs button,.overview-actions button,.history-periods button,.settings-card button,.overview-grid button,.overview-diagnostics summary):focus-visible{outline:2px solid var(--primary-color,#027da5);outline-offset:-2px}",
       ".overview-history .history-direct-card{border:0;border-radius:0;padding:0}",
+      ".overview-history-meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;margin:4px 0;color:var(--lider-secondary);font-size:13px}",
+      ".overview-history-status{margin:4px 0;color:var(--lider-secondary);font-size:12px}.overview-history-status:empty{display:none}",
       ".overview-history .history-plot{height:clamp(120px,24cqi,195px)}",
       ".history-plot{display:flex;gap:5px;align-items:stretch}",
       ".history-plot .history-scale{display:flex;flex-direction:column;justify-content:space-between;flex:none;padding:10px 2px;color:var(--lider-secondary);font-size:12px;white-space:nowrap}",

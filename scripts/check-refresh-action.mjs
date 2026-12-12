@@ -152,7 +152,7 @@ const context = {
       removeItem: (key) => session.delete(key),
     },
   },
-  document: { referrer: "" },
+  document: { referrer: "", addEventListener: () => {}, removeEventListener: () => {} },
   URL,
   URLSearchParams,
   Event: class {},
