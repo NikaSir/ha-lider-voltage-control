@@ -61,6 +61,8 @@ const styles = panel._styles();
 
 for (const marker of [
   'class="overview-heading"',
+  'class="overview-rack-thumbnail"',
+  'alt="Стойка стабилизаторов LIDER"',
   'aria-label="Вид"',
   'data-layout-choice="phone"',
   'data-layout-choice="desktop"',
@@ -78,6 +80,8 @@ for (const marker of [
 }
 for (const marker of ["--phase-a:#8c6400", "--phase-b:#247545", "--phase-c:#b23131",
   ".app[data-layout=wide] .header", ".app[data-layout=phone] .canvas",
+  "--thumbnail-size:calc(2 * var(--layout-button-size) + var(--layout-button-gap))",
+  ".app[data-layout=phone] .overview-heading .status-caption{display:none}",
 ]) {
   if (!styles.includes(marker)) throw new Error(`Required layout or phase style missing: ${marker}`);
 }
