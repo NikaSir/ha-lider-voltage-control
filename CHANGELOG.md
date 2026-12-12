@@ -1,3 +1,8 @@
+## 0.8.12-beta009 / UI 0.8.18
+
+- Align the mobile title, rack thumbnail and journal with the NikaS heating panel.
+- Use consistent navigation and view buttons. Place LIDER diagnostics at the end of the Overview.
+
 ## 0.8.12-beta008 / UI 0.8.17
 
 - Мобильная шапка обзора: миниатюра стойки между заголовком и правой колонкой, «Журнал» над кнопками выбора вида.

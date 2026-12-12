@@ -40,11 +40,11 @@ const PHASES = ["A", "B", "C"];
 const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.17";
+const LIDER_UI_VERSION = "0.8.18";
 const PANEL_TITLE = "Электросеть";
 const RACK_IMAGE = "/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
-const VALID_VIEWS = new Set(["overview", "before", "after", "history", "diagnostics"]);
+const VALID_VIEWS = new Set(["overview", "before", "after", "history"]);
 const CONNECTION_STATUS = {
   local: { icon: "mdi:cloud", label: "Связь есть (локально)" },
   offline: { icon: "mdi:cloud-off-outline", label: "Связь потеряна" },
@@ -74,6 +74,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._loading = true;
     const storedView = localStorage.getItem(VIEW_KEY) || "overview";
     this._view = VALID_VIEWS.has(storedView) ? storedView : "overview";
+    this._overviewDiagnosticsOpen = storedView === "diagnostics";
     const storedLayout = localStorage.getItem(LAYOUT_KEY);
     this._layoutMode = ["phone", "desktop"].includes(storedLayout) ? storedLayout : "auto";
     this._zoom = this._loadZoom();
@@ -214,9 +215,9 @@ class LiderVoltageControlPanel extends HTMLElement {
   _startStatusTimer() {
     if (this._statusTimer) return;
     this._statusTimer = setInterval(() => {
-      if (this.isConnected && (this._view === "overview" || this._view === "diagnostics")) {
-        this._updateConnectionIndicators();
-      }
+      if (!this.isConnected) return;
+      this._syncHeaderIndicators();
+      if (this._view === "overview") this._updateConnectionIndicators();
     }, STATUS_REFRESH_MS);
   }
 
@@ -291,7 +292,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       '<div class="app">' +
         '<header class="header">' +
           '<button class="shell-button menu" type="button" aria-label="Меню Home Assistant"><ha-icon icon="mdi:menu"></ha-icon></button>' +
-          '<button class="title title-return" type="button" aria-label="' + PANEL_TITLE + ' — вернуться в базовую панель NikaS" aria-describedby="lider-version"><strong class="compact-title">' + PANEL_TITLE + '</strong><small id="lider-version">UI v' + LIDER_UI_VERSION + ' / —</small><span class="desktop-brand"><ha-icon icon="mdi:home-assistant" aria-hidden="true"></ha-icon>Home Assistant NikaS</span></button>' +
+          '<button class="title title-return" type="button" aria-label="' + PANEL_TITLE + ' — вернуться в базовую панель NikaS" aria-describedby="lider-version lider-health"><span class="compact-title"><strong>' + PANEL_TITLE + '</strong><span id="lider-health" class="title-indicators" role="img"></span></span><small id="lider-version">UI v' + LIDER_UI_VERSION + ' / —</small><span class="desktop-brand"><ha-icon icon="mdi:home-assistant" aria-hidden="true"></ha-icon>Home Assistant NikaS</span></button>' +
           '<button class="shell-button refresh" type="button" aria-label="Обновить" aria-busy="false"><ha-icon icon="mdi:refresh"></ha-icon></button>' +
         '</header>' +
         '<main class="viewport">' +
@@ -301,8 +302,7 @@ class LiderVoltageControlPanel extends HTMLElement {
           this._tabButton("overview", "mdi:home-outline", "Обзор") +
           this._tabButton("before", "mdi:arrow-right-bold", "До LIDER") +
           this._tabButton("after", "mdi:arrow-right-bold", "После") +
-          this._tabButton("history", "mdi:chart-line", "Стат.", "Статистика") +
-          this._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика") +
+          this._tabButton("history", "mdi:chart-line", "Статистика") +
         '</nav>' +
         '<div class="refresh-feedback" role="status" aria-live="polite"></div>' +
         '<div class="zoom-toast" aria-live="polite">Масштаб 100%</div>' +
@@ -310,8 +310,10 @@ class LiderVoltageControlPanel extends HTMLElement {
 
     this._app = this.shadowRoot.querySelector(".app");
     this._versionCaption = this.shadowRoot.querySelector("#lider-version");
+    this._headerIndicators = this.shadowRoot.querySelector("#lider-health");
     this._syncColorMode();
     this._syncHeaderVersion();
+    this._syncHeaderIndicators();
     this._viewport = this.shadowRoot.querySelector(".viewport");
     this._canvas = this.shadowRoot.querySelector(".canvas");
     this._toast = this.shadowRoot.querySelector(".zoom-toast");
@@ -330,6 +332,12 @@ class LiderVoltageControlPanel extends HTMLElement {
       const button = event.target.closest("button[data-view]");
       if (button) this._selectView(button.dataset.view);
     });
+    this._canvas.addEventListener("toggle", (event) => {
+      const details = event.target;
+      if (!details.matches?.(".overview-diagnostics") || details.open === this._overviewDiagnosticsOpen) return;
+      this._overviewDiagnosticsOpen = details.open;
+      this._queueLiveUpdate();
+    }, true);
     this._canvas.addEventListener("click", (event) => {
       if (Date.now() < this._suppressClicksUntil) {
         event.preventDefault();
@@ -454,6 +462,21 @@ class LiderVoltageControlPanel extends HTMLElement {
     const darkMode = this._hass?.themes?.darkMode ?? window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
     const mode = darkMode ? "dark" : "light";
     if (this._app.dataset.colorMode !== mode) this._app.dataset.colorMode = mode;
+  }
+
+  _syncHeaderIndicators() {
+    const target = this._headerIndicators;
+    if (!target) return;
+    const connection = this._connectionState();
+    const freshness = this._telemetryFreshness();
+    if (target.dataset.connection === connection && target.dataset.freshness === freshness.key) return;
+    target.dataset.connection = connection;
+    target.dataset.freshness = freshness.key;
+    const status = CONNECTION_STATUS[connection];
+    target.setAttribute("aria-label", status.label + ". Свежесть входных напряжений: " + freshness.label);
+    target.innerHTML = '<ha-icon class="title-connection" icon="' + status.icon + '" aria-hidden="true"></ha-icon>' +
+      '<span class="title-freshness" aria-hidden="true"><ha-icon icon="' + FRESHNESS_ICONS[freshness.key] + '"></ha-icon>' +
+      (freshness.key === "unknown" ? '<span class="freshness-question">?</span>' : '') + '</span>';
   }
 
   _renderContent() {
@@ -605,12 +628,12 @@ class LiderVoltageControlPanel extends HTMLElement {
       before: () => this._detailGroup("До стабилизаторов", ENTITY_MAP.before, "before"),
       after: () => this._detailGroup("После стабилизаторов", ENTITY_MAP.after, "quality"),
       history: () => this._historyView(),
-      diagnostics: () => this._diagnosticsView(),
     };
     return (renderers[view] || renderers.overview)();
   }
 
   _updateLiveDom() {
+    this._syncHeaderIndicators();
     if (!this._canvas || this._renderedView !== this._view) return;
     if (this._renderedLoading !== this._loading) {
       const template = document.createElement("template");
@@ -702,14 +725,14 @@ class LiderVoltageControlPanel extends HTMLElement {
   }
 
   _updateConnectionIndicators() {
-    const current = this._canvas?.querySelector(".connection-status");
-    if (!current) return;
     const connection = this._connectionState();
     const freshness = this._telemetryFreshness();
-    if (current.dataset.connection === connection && current.dataset.freshness === freshness.key) return;
-    const template = document.createElement("template");
-    template.innerHTML = this._connectionIndicators(true, connection, freshness);
-    this._patchExistingTree(current, template.content.firstElementChild);
+    for (const current of this._canvas?.querySelectorAll(".connection-status") || []) {
+      if (current.dataset.connection === connection && current.dataset.freshness === freshness.key) continue;
+      const template = document.createElement("template");
+      template.innerHTML = this._connectionIndicators(current.classList.contains("connection-status-detail"), connection, freshness);
+      this._patchExistingTree(current, template.content.firstElementChild);
+    }
   }
 
   _updateHistoryPeriod() {
@@ -753,9 +776,10 @@ class LiderVoltageControlPanel extends HTMLElement {
   _overview() {
     return '<div class="page overview-page">' +
       '<header class="overview-heading">' +
-        '<div class="overview-title"><h1>' + PANEL_TITLE + '</h1>' +
-          '<p>Напряжение и нагрузка · LIDER</p></div>' +
-        this._connectionIndicators(true) +
+        '<div class="overview-title"><div class="overview-title-line"><h1><span class="overview-title-wide">' + PANEL_TITLE + '</span>' +
+          '<span class="overview-title-phone">Напряжение и нагрузка</span></h1>' + this._connectionIndicators() + '</div>' +
+          '<p class="overview-title-wide">Напряжение и нагрузка · LIDER</p>' +
+          '<p class="overview-title-phone">LIDER PS-7500W-30</p></div>' +
         '<div class="overview-rack-thumbnail"><img src="' + RACK_IMAGE + '" alt="Стойка стабилизаторов LIDER"></div>' +
         '<div class="overview-actions">' +
           '<button class="overview-journal" type="button" data-overview-journal>' +
@@ -783,6 +807,9 @@ class LiderVoltageControlPanel extends HTMLElement {
             'alt="Три стабилизатора LIDER PS-7500W-30 на стойке с пофазным байпасом" loading="lazy"></div>' +
           '<footer><span>Стойка 9-36</span><span>Пофазный байпас</span></footer></section>' +
       '</div>' +
+      '<details class="panel-card overview-diagnostics"' + (this._overviewDiagnosticsOpen ? ' open' : '') + '>' +
+        '<summary>Диагностика LIDER<ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon></summary>' +
+        (this._overviewDiagnosticsOpen ? this._diagnosticsView() : '') + '</details>' +
     '</div>';
   }
 
@@ -1340,9 +1367,7 @@ class LiderVoltageControlPanel extends HTMLElement {
 
   _diagnosticsView() {
     const groups = this._diagnosticsGroups();
-    const total = groups.reduce((sum, group) => sum + group.ids.length, 0);
-    return '<div class="page diagnostics-page">' +
-      '<section class="hero compact diagnostics-hero"><div class="hero-title"><span class="eyebrow">ТЕХНИЧЕСКИЙ ЭКРАН</span><h1>Диагностика</h1><p>Raw-состояния и все атрибуты задействованных сущностей Home Assistant.</p></div><span class="badge neutral">' + total + ' сущн.</span></section>' +
+    return '<div class="diagnostics-page">' +
       groups.map((group) => '<section class="panel-card raw-group"><div class="section-head raw-group-head"><div><h2>' +
         escapeHtml(group.title) + '</h2><p>' + escapeHtml(group.subtitle) +
         '</p></div><span class="raw-count">' + group.ids.length + '</span></div>' +
@@ -1351,7 +1376,6 @@ class LiderVoltageControlPanel extends HTMLElement {
           ? '<div class="raw-entities">' + group.ids.map((entityId) => this._rawEntity(entityId)).join("") + '</div>'
           : '<p class="raw-empty">Сущности пока не найдены.</p>') +
         '</section>').join("") +
-      '<p class="note">Экран не фильтрует сервисные, энергетические или raw-атрибуты. Нажатие на сущность открывает More Info Home Assistant.</p>' +
       '</div>';
   }
 
@@ -1859,6 +1883,12 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".title{text-align:center;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;line-height:1.08}",
       ".title-return{justify-self:center;width:min(360px,100%);min-width:0;height:52px;padding:5px 14px;border:1px solid color-mix(in srgb,var(--primary-color,#03a9d9) 12%,var(--divider-color,#dfe3e8));border-radius:16px;background:color-mix(in srgb,var(--primary-color,#03a9d9) 3%,var(--card-background-color,#fff));box-shadow:0 5px 16px rgba(23,45,76,.06);cursor:pointer}",
       ".title-return:active{background:color-mix(in srgb,var(--primary-color,#03a9d9) 13%,var(--card-background-color,#fff));border-color:color-mix(in srgb,var(--primary-color,#03a9d9) 42%,var(--divider-color,#dfe3e8));box-shadow:0 2px 7px rgba(23,45,76,.05)}",
+      ".app[data-color-mode=light]{--lider-warm-surface:#f4f1ee;--lider-warm-edge:#d8d3cd}",
+      ".app[data-color-mode=light]:not([data-layout=wide]) .title-return{background:var(--lider-warm-surface);border-color:var(--lider-warm-edge)}",
+      ".compact-title,.title-indicators{display:flex;align-items:center;justify-content:center;min-width:0;gap:6px}",
+      ".title-indicators{gap:4px;color:var(--lider-unknown)}.title-indicators ha-icon{--mdc-icon-size:18px;width:18px;height:18px}",
+      ".title-freshness{display:inline-flex;position:relative}.title-indicators[data-connection=local] .title-connection,.title-indicators[data-freshness=fresh] .title-freshness{color:var(--lider-good)}",
+      ".title-indicators[data-connection=offline] .title-connection,.title-indicators[data-freshness=stale] .title-freshness{color:var(--lider-warning)}",
       ".title-return:focus-visible,.shell-button:focus-visible,.connection-icon:focus-visible{outline:2px solid var(--primary-color,#03a9d9);outline-offset:2px}",
       ".title strong{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:22px;font-weight:700}",
       ".title small{display:block;max-width:100%;white-space:nowrap;font-size:clamp(11px,calc((100cqi - 150px) * .057),14px);font-weight:500;font-variant-numeric:tabular-nums;color:var(--secondary-text-color,#68737d)}",
@@ -1915,8 +1945,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".diagnostic-metric{min-width:0;min-height:50px;border:1px solid var(--divider-color,#dfe3e8);border-radius:13px;background:color-mix(in srgb,var(--secondary-text-color,#68737d) 4%,var(--card-background-color,#fff));padding:6px 8px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;text-align:left}",
       ".diagnostic-metric span{width:100%;font-size:12px;color:var(--secondary-text-color,#68737d);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.diagnostic-metric strong{font-size:14px}",
       ".history-periods{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}",
-      ".history-periods button{min-width:0;min-height:42px;padding:6px 4px;border:1px solid var(--divider-color,#dfe3e8);border-radius:13px;background:transparent;color:var(--secondary-text-color,#68737d);font:inherit;font-size:12px;font-weight:700;line-height:1.15}",
-      ".history-periods button.active{color:var(--primary-color,#03a9d9);border-color:color-mix(in srgb,var(--primary-color,#03a9d9) 32%,var(--divider-color,#dfe3e8));background:color-mix(in srgb,var(--primary-color,#03a9d9) 9%,var(--card-background-color,#fff))}",
+      ".history-periods button{min-width:0;min-height:44px;padding:6px 4px;font-size:12px;font-weight:700;line-height:1.15}",
       ".history-card-host{min-width:0}",
       ".history-group{display:grid;gap:8px;padding:11px}.history-group>h2{padding:2px 3px 1px;font-size:18px}",
       ".history-direct-card{min-width:0;padding:11px;border:1px solid var(--divider-color,#dfe3e8);border-radius:15px;background:var(--card-background-color,#fff);overflow:hidden}",
@@ -1932,8 +1961,10 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".thresholds{padding:11px}",
       ".thresholds p{margin-top:6px;color:var(--secondary-text-color,#68737d);font-size:13px;line-height:1.4}",
       ".note{text-align:center;padding:0 8px 10px}",
-      ".diagnostics-page{padding-bottom:6px}",
-      ".diagnostics-hero .hero-title{min-width:0}.diagnostics-hero p{margin-top:4px;font-size:13px;color:var(--secondary-text-color,#68737d)}",
+      ".diagnostics-page{display:grid;gap:8px;padding-block:0 8px}",
+      ".overview-diagnostics{min-width:0;padding:0 12px;border-radius:14px;box-shadow:none}",
+      ".overview-diagnostics>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;list-style:none;font-size:14px;font-weight:650;cursor:pointer}",
+      ".overview-diagnostics>summary::-webkit-details-marker{display:none}.overview-diagnostics>summary ha-icon{--mdc-icon-size:20px}.overview-diagnostics[open]>summary ha-icon{transform:rotate(180deg)}",
       ".raw-group{padding:12px;display:grid;gap:9px}",
       ".raw-group-head{align-items:flex-start}.raw-group-head>div{min-width:0}.raw-group-head p{margin:3px 0 0;font-size:13px;line-height:1.35;color:var(--secondary-text-color,#68737d)}",
       ".raw-count{min-width:28px;height:28px;padding:0 7px;border:1px solid var(--divider-color,#dfe3e8);border-radius:999px;display:grid;place-items:center;font-size:12px;font-weight:750;color:var(--secondary-text-color,#68737d)}",
@@ -1952,11 +1983,10 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".unavailable{--reading-tone:var(--lider-unknown)}",
       ".normal,.attention,.stale,.significant,.emergency,.unavailable{color:var(--reading-tone);background:color-mix(in srgb,var(--reading-tone) 11%,var(--lider-card));border-color:color-mix(in srgb,var(--reading-tone) 30%,transparent)}",
       ".neutral{color:var(--primary-text-color,#17191c);background:color-mix(in srgb,var(--primary-color,#03a9d9) 6%,var(--card-background-color,#fff));border-color:color-mix(in srgb,var(--primary-color,#03a9d9) 18%,var(--divider-color,#dfe3e8))}",
-      ".tabs{position:relative;z-index:20;min-width:0;min-height:0;padding:6px calc(6px + env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) calc(6px + env(safe-area-inset-left,0px));display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;background:var(--card-background-color,#fff);border-top:1px solid var(--divider-color,#dfe3e8);box-shadow:0 -5px 22px rgba(23,45,76,.08)}",
-      ".tabs button{min-width:0;height:52px;padding:2px 3px 6px;border:0;background:transparent;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:var(--secondary-text-color,#68737d);font-size:12px;font-weight:700;line-height:1;overflow:hidden}",
+      ".tabs{position:relative;z-index:20;min-width:0;min-height:0;padding:6px calc(6px + env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) calc(6px + env(safe-area-inset-left,0px));display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:var(--card-background-color,#fff);border-top:1px solid var(--divider-color,#dfe3e8);box-shadow:0 -5px 22px rgba(23,45,76,.08)}",
+      ".tabs button{min-width:0;height:52px;padding:2px 3px 4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:12px;font-weight:700;line-height:1;overflow:hidden}",
       ".tabs button ha-icon{--mdc-icon-size:26px;width:26px;height:26px;flex:0 0 26px}",
       ".tabs button small{display:block;flex:0 0 14px;max-width:100%;font-size:12px;font-weight:700;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
-      ".tabs button.active{color:var(--primary-color,#03a9d9);background:color-mix(in srgb,var(--primary-color,#03a9d9) 9%,var(--card-background-color,#fff))}",
       ".zoom-toast{position:absolute;z-index:40;left:50%;top:calc(68px + env(safe-area-inset-top));transform:translate(-50%,-12px);opacity:0;padding:8px 13px;border-radius:999px;background:rgba(30,34,38,.9);color:#fff;font-size:12px;transition:.2s;pointer-events:none}",
       ".zoom-toast.show{opacity:1;transform:translate(-50%,0)}",
       "@keyframes lider-refresh-spin{to{transform:rotate(360deg)}}",
@@ -1978,37 +2008,32 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".app[data-layout=wide] .shell-button{border-radius:8px;box-shadow:none}",
       ".app:is([data-layout=wide],[data-layout=desktop]) .tabs{border-block:0 1px solid var(--divider-color,#dfe3e8);padding-block:6px;box-shadow:none}",
       ".app[data-layout=wide] .tabs{align-self:stretch;align-items:center;gap:3px;padding:0 0 0 10px;border:0;border-inline-start:1px solid var(--divider-color,#dfe3e8);background:transparent}",
-      ".app[data-layout=wide] .tabs button{position:relative;flex-direction:row;gap:6px;padding:3px 4px;height:46px;border-radius:8px}",
+      ".app[data-layout=wide] .tabs button{flex-direction:row;gap:6px;padding:3px 4px;height:44px}",
       ".app[data-layout=wide] .tabs button ha-icon{--mdc-icon-size:19px;width:19px;height:19px;flex:0 0 19px}",
       ".app[data-layout=wide] .tabs button small{flex:0 1 auto;font-size:clamp(11px,1.28cqi,13px)}",
-      ".app .tabs button.active{color:var(--lider-text);background:color-mix(in srgb,#ffca28 21%,var(--lider-card))}",
-      ".app[data-layout=wide] .tabs button.active::after{content:'';position:absolute;inset:auto 10px 0;height:2px;border-radius:3px;background:var(--lider-yellow)}",
       ".tabs button .tab-wide{display:none}@container nikas-panel (min-width:1024px){.app[data-layout=wide] .tab-wide{display:block}.app[data-layout=wide] .tab-compact{display:none}}",
       "@container nikas-panel (min-width:400px){.tabs button[data-view=history] .tab-wide{display:block}.tabs button[data-view=history] .tab-compact{display:none}}",
       ".app[data-layout=phone] .canvas{max-width:560px}",
       ".app:is([data-layout=wide],[data-layout=desktop]) .canvas{padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}",
-      ".app{--phase-a:#8c6400;--phase-b:#247545;--phase-c:#b23131;--lider-yellow:#8c6400;--divider:var(--divider-color,#dfe3e8)}",
+      ".app{--phase-a:#8c6400;--phase-b:#247545;--phase-c:#b23131;--lider-yellow:#8c6400;--lider-accent:#f5c443;--divider:var(--divider-color,#dfe3e8)}",
       ".app[data-color-mode=dark]{--phase-a:#f9ce55;--phase-b:#75cf8d;--phase-c:#ff8989;--lider-yellow:#ffca28}",
       ".overview-page{width:100%;gap:14px}",
       ".overview-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 14px;padding-block:6px}",
       ".overview-heading .overview-title{flex:1 0 auto;min-width:0}",
+      ".overview-title-line{display:flex;align-items:center;gap:8px}",
       ".overview-title h1{margin:0;font-size:clamp(24px,3.8cqi,40px);line-height:1.15}",
+      ".overview-title-phone{display:none}.app[data-layout=phone] .overview-title-phone{display:block}.app[data-layout=phone] .overview-title-wide{display:none}",
       ".overview-title p,.overview-grid>section>p{margin:4px 0 0;color:var(--lider-secondary);font-size:13px;line-height:1.4}",
       ".overview-heading .connection-status-detail{gap:4px 8px;font-size:12px}",
-      ".overview-heading .connection-icon,.overview-heading .freshness-indicator{border:1px solid var(--divider);border-radius:8px;background:var(--lider-card);padding:4px 7px;min-height:44px}",
+      ".overview-heading .connection-icon,.overview-heading .freshness-indicator{border:0;background:transparent;padding:0;min-height:44px}",
       ".overview-heading .connection-status ha-icon{--mdc-icon-size:17px;width:17px;height:17px}",
       ".overview-rack-thumbnail{display:none}",
-      ".app[data-layout=phone] .overview-heading{--layout-button-size:44px;--layout-button-gap:6px;--actions-width:calc(2 * var(--layout-button-size) + var(--layout-button-gap));display:grid;grid-template-columns:max-content minmax(0,1fr) var(--actions-width) var(--actions-width);grid-template-areas:'title status rack actions' 'subtitle subtitle rack actions';gap:0 6px}",
-      ".app[data-layout=phone] .overview-title{display:contents}",
-      ".app[data-layout=phone] .overview-title h1{grid-area:title;font-size:clamp(22px,calc(22px + (100cqi - 430px) * .1),27px)}",
-      ".app[data-layout=phone] .overview-title p{grid-area:subtitle;align-self:start;margin:0}",
-      ".app[data-layout=phone] .overview-heading .connection-status{grid-area:status;flex-wrap:nowrap;gap:0;justify-self:start}",
-      ".app[data-layout=phone] .overview-heading :is(.connection-icon,.freshness-indicator){border:0;background:transparent;padding:0;min-height:44px}",
-      ".app[data-layout=phone] .overview-heading .connection-icon{min-width:44px;width:44px}",
-      ".app[data-layout=phone] .overview-heading .freshness-indicator{min-width:22px;width:22px}",
-      ".app[data-layout=phone] .overview-heading .connection-status ha-icon{--mdc-icon-size:19px;width:19px;height:19px}",
-      ".app[data-layout=phone] .overview-heading .status-caption{display:none}",
-      ".app[data-layout=phone] .overview-rack-thumbnail{grid-area:rack;display:grid;place-items:center;aspect-ratio:1;padding:3px;border:1px solid var(--divider);border-radius:12px;background:color-mix(in srgb,#9a8265 11%,var(--lider-card))}",
+      ".app[data-layout=wide] .overview-rack-thumbnail{display:grid;place-items:center;inline-size:76px;aspect-ratio:1;padding:3px;border:1px solid var(--lider-warm-edge,var(--divider));border-radius:12px;background:var(--lider-warm-surface,var(--lider-card))}",
+      ".app[data-layout=phone] .overview-heading{--layout-button-size:44px;--layout-button-gap:6px;--actions-width:calc(2 * var(--layout-button-size) + var(--layout-button-gap));display:grid;grid-template-columns:minmax(0,1fr) var(--actions-width) var(--actions-width);grid-template-areas:'title rack actions';gap:8px;padding:8px;border:1px solid var(--divider);border-radius:14px;background:var(--lider-card)}",
+      ".app[data-layout=phone] .overview-title{grid-area:title;min-width:0}",
+      ".app[data-layout=phone] .overview-title h1{font-size:clamp(17px,5.25cqi,25px);overflow-wrap:anywhere}",
+      ".app[data-layout=phone] .overview-heading .connection-status{display:none}",
+      ".app[data-layout=phone] .overview-rack-thumbnail{grid-area:rack;display:grid;place-items:center;aspect-ratio:1;padding:3px;border:1px solid var(--lider-warm-edge,var(--divider));border-radius:12px;background:var(--lider-warm-surface,color-mix(in srgb,#9a8265 11%,var(--lider-card)))}",
       ".overview-rack-thumbnail img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}",
       ".app[data-layout=phone] .overview-actions{grid-area:actions;display:grid;gap:var(--layout-button-gap)}",
       ".app[data-layout=phone] .overview-journal{width:100%;padding-inline:6px}",
@@ -2016,10 +2041,12 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".app[data-layout=phone] .layout-options button{width:var(--layout-button-size)}",
       ".overview-actions,.layout-options{display:flex;align-items:center;gap:6px}",
       ".overview-actions button{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}",
-      ".overview-journal{padding:5px 12px;border:1px solid #ffca28;border-radius:8px;background:#ffca28;color:#231802;font-size:13px;font-weight:700}",
+      ".app :is(.tabs button,.overview-actions button,.history-periods button,.shell-button){border:1px solid var(--divider);border-radius:8px;background-color:var(--lider-card);cursor:pointer}",
+      ".app .refresh{background-color:var(--refresh-surface)}.app .refresh:disabled{cursor:progress}",
+      ".app .overview-actions .overview-journal{padding:5px 12px;border-color:var(--lider-accent);background:var(--lider-accent);color:#231802;font-size:13px;font-weight:700}",
       ".overview-actions ha-icon{--mdc-icon-size:19px;width:19px;height:19px}",
-      ".layout-options button{width:44px;border:1px solid var(--divider);border-radius:8px;background:var(--lider-card)}",
-      ".layout-options button[aria-pressed=true]{border-color:var(--lider-yellow);background:color-mix(in srgb,#ffca28 24%,var(--lider-card))}",
+      ".layout-options button{width:44px}",
+      ".app :is(.tabs button.active,.layout-options button[aria-pressed=true],.history-periods button.active){color:var(--lider-text);border-color:currentColor;background:color-mix(in srgb,var(--lider-accent) 24%,var(--lider-card))}",
       ".journal-wide{display:none}.app[data-layout=wide] .journal-wide{display:inline}.app[data-layout=wide] .journal-compact{display:none}",
       ".overview-grid{display:grid;gap:12px;grid-template-areas:'phases' 'line' 'history' 'equipment'}",
       ".app[data-layout=wide] .overview-grid{grid-template-columns:minmax(0,2.2fr) minmax(240px,1fr);grid-template-areas:'phases line' 'phases equipment' 'history equipment';grid-template-rows:auto 1fr auto}",
@@ -2055,7 +2082,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".scene-reading.normal{background:transparent;color:var(--lider-text);border-color:transparent}",
       ".app[data-layout=wide] :is(.scene-reading,.scene-power) span{display:none}",
       ".app[data-layout=wide] :is(.scene-reading,.scene-power) b{font-size:clamp(18px,2cqi,24px)}",
-      ".app :is(.tabs button,.overview-actions button,.overview-grid button):focus-visible{outline:2px solid var(--primary-color,#027da5);outline-offset:-2px}",
+      ".app :is(.tabs button,.overview-actions button,.history-periods button,.overview-grid button,.overview-diagnostics summary):focus-visible{outline:2px solid var(--primary-color,#027da5);outline-offset:-2px}",
       ".overview-history .history-direct-card{border:0;border-radius:0;padding:0}",
       ".overview-history .history-plot{height:clamp(120px,24cqi,195px)}",
       ".history-plot{display:flex;gap:5px;align-items:stretch}",
@@ -2063,8 +2090,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".history-plot svg{min-width:0}",
       "@container nikas-panel (max-width:560px){.overview-heading .overview-title{flex-basis:100%}.overview-grid>.panel-card{padding:10px}.overview-heading .connection-status-detail{column-gap:5px}.overview-heading .connection-icon,.overview-heading .freshness-indicator{font-size:12px;min-height:34px}.overview-grid>.line-card .metric strong{font-size:21px}}",
       "@container nikas-panel (max-width:359px){.phase-row{gap:2px;padding-inline:2px}.phase-label{padding-inline:3px}}",
-      "@container nikas-panel (max-width:429px){.app[data-layout=phone] .overview-heading{grid-template-columns:minmax(0,1fr) var(--actions-width) var(--actions-width);grid-template-areas:'title rack actions' 'status rack actions' 'subtitle rack actions'}.app[data-layout=phone] .overview-title h1{font-size:20px}}",
-      "@container nikas-panel (max-width:359px){.app[data-layout=phone] .overview-heading{grid-template-columns:minmax(0,1fr) 68px var(--actions-width);grid-template-areas:'title title actions' 'status rack actions' 'subtitle rack actions'}}",
+      "@container nikas-panel (max-width:359px){.app[data-layout=phone] .overview-heading{grid-template-columns:minmax(0,1fr) 68px var(--actions-width);gap:6px}}",
     ].join("");
   }
 }

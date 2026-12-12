@@ -25,17 +25,17 @@ if ([...bundle.matchAll(/shadowRoot\.innerHTML\s*=/g)].length !== 1) {
 }
 if (bundle.includes("this._canvas.innerHTML")) throw new Error("work canvas must never be rebuilt with innerHTML");
 if (bundle.includes("history.back(")) throw new Error("history.back() is forbidden");
-if ([...bundle.matchAll(/this\._tabButton\("/g)].length !== 5 || bundle.includes('this._tabButton("line"')) {
-  throw new Error("bottom navigation must expose exactly five primary destinations");
+if ([...bundle.matchAll(/this\._tabButton\("/g)].length !== 4 || bundle.includes('this._tabButton("line"')) {
+  throw new Error("bottom navigation must expose exactly four primary destinations");
 }
 
 for (const marker of [
-  'const LIDER_UI_VERSION = "0.8.17"',
+  'const LIDER_UI_VERSION = "0.8.18"',
   '.title{text-align:center;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;line-height:1.08}',
   '.title small{display:block;max-width:100%;white-space:nowrap;font-size:clamp(11px',
   'const NIKAS_SHELL_V2_VERSION = "2.1"',
   'const PANEL_TITLE = "Электросеть"',
-  'new Set(["overview", "before", "after", "history", "diagnostics"])',
+  'new Set(["overview", "before", "after", "history"])',
   'this._viewCache = new Map()',
   'this._canvas.replaceChildren(root)',
   'this._canvas.dataset.view = this._view',
@@ -53,10 +53,10 @@ for (const marker of [
   '.title-return:focus-visible',
   '.title-return:active',
   'class="page loading-page"',
-  'this._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика")',
+  'class="panel-card overview-diagnostics"',
   'this._tabButton("after", "mdi:arrow-right-bold", "После")',
   'class="page overview-page"',
-  'grid-template-columns:repeat(5,minmax(0,1fr))',
+  'grid-template-columns:repeat(4,minmax(0,1fr))',
   '--mdc-icon-size:26px',
   '.tabs button small{display:block;flex:0 0 14px;max-width:100%;font-size:12px',
   "V: 'В'",
@@ -229,9 +229,9 @@ if (frames.size !== 1) throw new Error("multiple hass updates must coalesce into
 flushFrames();
 if (livePatches !== 1) throw new Error("coalesced hass updates must patch the mounted DOM once");
 
-panel._versionCaption = { textContent: "UI v0.8.17 / —" };
-panel.panel = { config: { integration_version: "0.8.12-beta008" } };
-if (panel._versionCaption.textContent !== "UI v0.8.17 / 0.8.12-beta008") {
+panel._versionCaption = { textContent: "UI v0.8.18 / —" };
+panel.panel = { config: { integration_version: "0.8.12-beta009" } };
+if (panel._versionCaption.textContent !== "UI v0.8.18 / 0.8.12-beta009") {
   throw new Error("late panel config must update the full version line in place");
 }
 
@@ -243,9 +243,9 @@ panel._updateConnectionIndicators = () => { indicatorPatches += 1; };
 panel._startStatusTimer();
 intervalCallback();
 if (indicatorPatches !== 1) throw new Error("freshness timer must patch only the indicator category");
-panel._view = "diagnostics";
+panel._view = "history";
 intervalCallback();
-if (indicatorPatches !== 2) throw new Error("diagnostic captions must also follow freshness expiry");
+if (indicatorPatches !== 1) throw new Error("indicator expiry must not reconcile unrelated work views");
 
 const registryPanel = new context.Panel();
 registryPanel._mounted = true;
@@ -525,9 +525,9 @@ const historyWithoutRelatedOutput = panel._historyCardConfigs({ hours: 24 });
 if (historyWithoutRelatedOutput["after-current"] || historyWithoutRelatedOutput["after-power"]) {
   throw new Error("history must omit unverified post-LIDER current and power entities");
 }
-const diagnosticsTab = panel._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика");
-if (!diagnosticsTab.includes('aria-label="Диагностика"') || !diagnosticsTab.includes('<small class="tab-compact">Диагн.</small>')) {
-  throw new Error("compact diagnostics label must retain its full accessible name");
+if (!panel._overview().includes('<summary>Диагностика LIDER') ||
+    panel._overview().includes('class="diagnostics-page"')) {
+  throw new Error("overview diagnostics must be collapsed and unmounted by default");
 }
 panel._connectionState = () => "unknown";
 panel._binaryState = (entityId) => entityId === "binary_sensor.power_phase_loss" ? "on" : null;
@@ -545,4 +545,4 @@ if (panel._gesture || panel._suppressClicksUntil <= Date.now()) {
   throw new Error("completed pinch must clear the gesture and suppress its synthetic click");
 }
 
-console.log("Autonomous bundle, stable DOM, gestures, routing and five-tab shell verified");
+console.log("Autonomous bundle, stable DOM, gestures, routing and four-tab shell verified");
