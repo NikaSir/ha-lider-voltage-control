@@ -40,11 +40,11 @@ const PHASES = ["A", "B", "C"];
 const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.18";
+const LIDER_UI_VERSION = "0.8.19";
 const PANEL_TITLE = "Электросеть";
 const RACK_IMAGE = "/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
-const VALID_VIEWS = new Set(["overview", "before", "after", "history"]);
+const VALID_VIEWS = new Set(["overview", "before", "after", "history", "settings"]);
 const CONNECTION_STATUS = {
   local: { icon: "mdi:cloud", label: "Связь есть (локально)" },
   offline: { icon: "mdi:cloud-off-outline", label: "Связь потеряна" },
@@ -302,7 +302,8 @@ class LiderVoltageControlPanel extends HTMLElement {
           this._tabButton("overview", "mdi:home-outline", "Обзор") +
           this._tabButton("before", "mdi:arrow-right-bold", "До LIDER") +
           this._tabButton("after", "mdi:arrow-right-bold", "После") +
-          this._tabButton("history", "mdi:chart-line", "Статистика") +
+          this._tabButton("history", "mdi:chart-bar", "Стат.", "Статистика") +
+          this._tabButton("settings", "mdi:cog-outline", "Настр.", "Настройка") +
         '</nav>' +
         '<div class="refresh-feedback" role="status" aria-live="polite"></div>' +
         '<div class="zoom-toast" aria-live="polite">Масштаб 100%</div>' +
@@ -360,7 +361,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       }
       const layoutButton = event.target.closest("[data-layout-choice]");
       if (layoutButton) {
-        this._setLayoutMode(layoutButton.dataset.layoutChoice);
+        this._setLayoutMode(layoutButton.dataset.layoutChoice, layoutButton.hasAttribute("data-layout-explicit"));
         return;
       }
       const target = event.target.closest("[data-entity]");
@@ -406,9 +407,9 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._renderContent();
   }
 
-  _setLayoutMode(mode) {
-    if (!["phone", "desktop"].includes(mode)) return;
-    this._layoutMode = mode === this._layoutMode ? "auto" : mode;
+  _setLayoutMode(mode, explicit = false) {
+    if (!["auto", "phone", "desktop"].includes(mode)) return;
+    this._layoutMode = !explicit && mode === this._layoutMode ? "auto" : mode;
     try { localStorage.setItem(LAYOUT_KEY, this._layoutMode); } catch { /* Session only. */ }
     this._applyLayout();
     this._queueLiveUpdate();
@@ -628,6 +629,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       before: () => this._detailGroup("До стабилизаторов", ENTITY_MAP.before, "before"),
       after: () => this._detailGroup("После стабилизаторов", ENTITY_MAP.after, "quality"),
       history: () => this._historyView(),
+      settings: () => this._settingsView(),
     };
     return (renderers[view] || renderers.overview)();
   }
@@ -813,10 +815,23 @@ class LiderVoltageControlPanel extends HTMLElement {
     '</div>';
   }
 
-  _layoutButton(mode, label, icon) {
+  _layoutButton(mode, label, icon, explicit = false) {
     return '<button type="button" data-layout-choice="' + mode + '" aria-label="' + label +
       '" title="' + label + '" aria-pressed="' + (this._layoutMode === mode) +
-      '"><ha-icon icon="' + icon + '" aria-hidden="true"></ha-icon></button>';
+      '"' + (explicit ? ' data-layout-explicit' : '') + '><ha-icon icon="' + icon + '" aria-hidden="true"></ha-icon>' +
+      (explicit ? '<span>' + label + '</span>' : '') + '</button>';
+  }
+
+  _settingsView() {
+    return '<div class="page settings-page">' +
+      '<h1>Настройка</h1>' +
+      '<section class="panel-card settings-card"><h2>Вид панели</h2>' +
+        '<div class="layout-options" role="group" aria-label="Вид панели">' +
+          this._layoutButton("auto", "Авто", "mdi:monitor-cellphone", true) +
+          this._layoutButton("phone", "Телефон", "mdi:cellphone", true) +
+          this._layoutButton("desktop", "ПК", "mdi:monitor", true) +
+        '</div><p>Авто подбирает вид по ширине панели. Выбор сохраняется в этом браузере.</p>' +
+      '</section></div>';
   }
 
   _overviewPhase(phase) {
@@ -1983,7 +1998,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".unavailable{--reading-tone:var(--lider-unknown)}",
       ".normal,.attention,.stale,.significant,.emergency,.unavailable{color:var(--reading-tone);background:color-mix(in srgb,var(--reading-tone) 11%,var(--lider-card));border-color:color-mix(in srgb,var(--reading-tone) 30%,transparent)}",
       ".neutral{color:var(--primary-text-color,#17191c);background:color-mix(in srgb,var(--primary-color,#03a9d9) 6%,var(--card-background-color,#fff));border-color:color-mix(in srgb,var(--primary-color,#03a9d9) 18%,var(--divider-color,#dfe3e8))}",
-      ".tabs{position:relative;z-index:20;min-width:0;min-height:0;padding:6px calc(6px + env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) calc(6px + env(safe-area-inset-left,0px));display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:var(--card-background-color,#fff);border-top:1px solid var(--divider-color,#dfe3e8);box-shadow:0 -5px 22px rgba(23,45,76,.08)}",
+      ".tabs{position:relative;z-index:20;min-width:0;min-height:0;padding:6px calc(6px + env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) calc(6px + env(safe-area-inset-left,0px));display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;background:var(--card-background-color,#fff);border-top:1px solid var(--divider-color,#dfe3e8);box-shadow:0 -5px 22px rgba(23,45,76,.08)}",
       ".tabs button{min-width:0;height:52px;padding:2px 3px 4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:12px;font-weight:700;line-height:1;overflow:hidden}",
       ".tabs button ha-icon{--mdc-icon-size:26px;width:26px;height:26px;flex:0 0 26px}",
       ".tabs button small{display:block;flex:0 0 14px;max-width:100%;font-size:12px;font-weight:700;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
@@ -2012,7 +2027,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".app[data-layout=wide] .tabs button ha-icon{--mdc-icon-size:19px;width:19px;height:19px;flex:0 0 19px}",
       ".app[data-layout=wide] .tabs button small{flex:0 1 auto;font-size:clamp(11px,1.28cqi,13px)}",
       ".tabs button .tab-wide{display:none}@container nikas-panel (min-width:1024px){.app[data-layout=wide] .tab-wide{display:block}.app[data-layout=wide] .tab-compact{display:none}}",
-      "@container nikas-panel (min-width:400px){.tabs button[data-view=history] .tab-wide{display:block}.tabs button[data-view=history] .tab-compact{display:none}}",
+      "@container nikas-panel (min-width:400px){.tabs button:is([data-view=history],[data-view=settings]) .tab-wide{display:block}.tabs button:is([data-view=history],[data-view=settings]) .tab-compact{display:none}}",
       ".app[data-layout=phone] .canvas{max-width:560px}",
       ".app:is([data-layout=wide],[data-layout=desktop]) .canvas{padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}",
       ".app{--phase-a:#8c6400;--phase-b:#247545;--phase-c:#b23131;--lider-yellow:#8c6400;--lider-accent:#f5c443;--divider:var(--divider-color,#dfe3e8)}",
@@ -2037,11 +2052,14 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".overview-rack-thumbnail img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}",
       ".app[data-layout=phone] .overview-actions{grid-area:actions;display:grid;gap:var(--layout-button-gap)}",
       ".app[data-layout=phone] .overview-journal{width:100%;padding-inline:6px}",
-      ".app[data-layout=phone] .layout-options{gap:var(--layout-button-gap)}",
-      ".app[data-layout=phone] .layout-options button{width:var(--layout-button-size)}",
+      ".app[data-layout=phone] .overview-heading .layout-options{gap:var(--layout-button-gap)}",
+      ".app[data-layout=phone] .overview-heading .layout-options button{width:var(--layout-button-size)}",
       ".overview-actions,.layout-options{display:flex;align-items:center;gap:6px}",
-      ".overview-actions button{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}",
-      ".app :is(.tabs button,.overview-actions button,.history-periods button,.shell-button){border:1px solid var(--divider);border-radius:8px;background-color:var(--lider-card);cursor:pointer}",
+      ":is(.overview-actions,.settings-card) button{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}",
+      ".settings-page>h1{margin:4px 0 2px;font-size:24px}",
+      ".settings-card .layout-options{margin:8px 0}.settings-card .layout-options button{flex:1;min-width:0;padding-inline:4px;font-size:13px;font-weight:600}.settings-card ha-icon{--mdc-icon-size:18px;width:18px;height:18px}",
+      ".settings-card p{color:var(--lider-secondary);font-size:13px;line-height:1.4}",
+      ".app :is(.tabs button,.overview-actions button,.history-periods button,.settings-card button,.shell-button){border:1px solid var(--divider);border-radius:8px;background-color:var(--lider-card);cursor:pointer}",
       ".app .refresh{background-color:var(--refresh-surface)}.app .refresh:disabled{cursor:progress}",
       ".app .overview-actions .overview-journal{padding:5px 12px;border-color:var(--lider-accent);background:var(--lider-accent);color:#231802;font-size:13px;font-weight:700}",
       ".overview-actions ha-icon{--mdc-icon-size:19px;width:19px;height:19px}",
@@ -2082,7 +2100,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".scene-reading.normal{background:transparent;color:var(--lider-text);border-color:transparent}",
       ".app[data-layout=wide] :is(.scene-reading,.scene-power) span{display:none}",
       ".app[data-layout=wide] :is(.scene-reading,.scene-power) b{font-size:clamp(18px,2cqi,24px)}",
-      ".app :is(.tabs button,.overview-actions button,.history-periods button,.overview-grid button,.overview-diagnostics summary):focus-visible{outline:2px solid var(--primary-color,#027da5);outline-offset:-2px}",
+      ".app :is(.tabs button,.overview-actions button,.history-periods button,.settings-card button,.overview-grid button,.overview-diagnostics summary):focus-visible{outline:2px solid var(--primary-color,#027da5);outline-offset:-2px}",
       ".overview-history .history-direct-card{border:0;border-radius:0;padding:0}",
       ".overview-history .history-plot{height:clamp(120px,24cqi,195px)}",
       ".history-plot{display:flex;gap:5px;align-items:stretch}",

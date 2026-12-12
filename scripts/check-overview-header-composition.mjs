@@ -109,6 +109,17 @@ if (new context.Panel()._layoutMode !== "phone") throw new Error("view choice mu
 panel._setLayoutMode("phone");
 if (new context.Panel()._layoutMode !== "auto") throw new Error("repeating the selected view must restore Auto");
 
+panel._setLayoutMode("phone", true);
+panel._setLayoutMode("phone", true);
+if (new context.Panel()._layoutMode !== "phone") throw new Error("explicit Phone selection must remain selected");
+panel._setLayoutMode("auto", true);
+panel._loading = false;
+const settings = panel._viewHtml("settings");
+if (!settings.includes('<h1>Настройка</h1>') || !settings.includes('aria-pressed="true" data-layout-explicit') ||
+    !bundle.includes('this._tabButton("history", "mdi:chart-bar", "Стат.", "Статистика")')) {
+  throw new Error("settings must show explicit layout controls and Statistics must have its shared icon");
+}
+
 const phaseA = "sensor.power_monitor_voltage_a";
 const history = panel._historySeriesByEntity([[
   { entity_id: phaseA, state: "230", last_changed: "2026-12-11T00:00:00Z" },

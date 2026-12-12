@@ -1,3 +1,8 @@
+## 0.8.12-beta010 / UI 0.8.19
+
+- Add Настройка with explicit Auto, Phone and Desktop modes.
+- Use the common `mdi:chart-bar` icon for Статистика.
+
 ## 0.8.12-beta009 / UI 0.8.18
 
 - Align the mobile title, rack thumbnail and journal with the NikaS heating panel.
