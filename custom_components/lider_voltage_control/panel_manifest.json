@@ -6,7 +6,7 @@
   "icon": "mdi:transmission-tower",
   "owner": "lider_voltage_control",
   "preferred_view": "overview",
-  "ui_version": "0.8.15",
+  "ui_version": "0.8.16",
   "template_version": "2.2",
   "module_url": "lider-voltage-control-panel.js",
   "frontend_delivery": {
@@ -90,6 +90,7 @@
   "overview": {
     "status_indicators": ["connection", "freshness"],
     "desktop_composition": "phase_comparison_table_with_rack_and_ups_cards",
+    "phone_header": {"status": "icons_after_title", "actions": "right", "rack_thumbnail": "44_plus_6_plus_44_square"},
     "phone_composition": "phase_rows_followed_by_ups_history_and_rack",
     "history_preview": {"card": "before-voltage", "period": "24h"},
     "phase_colors": {"A": "yellow", "B": "green", "C": "red"},
