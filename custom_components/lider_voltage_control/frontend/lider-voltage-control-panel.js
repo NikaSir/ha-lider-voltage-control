@@ -343,6 +343,8 @@ const ENTITY_MAP = Object.freeze({
 
 const ZOOM_KEY = "nikas.lider.zoom.v1";
 const VIEW_KEY = "nikas.lider.view.v1";
+const LAYOUT_KEY = "nikas.lider.layout.v1";
+const DESKTOP_PANEL_WIDTH = 900;
 const HISTORY_PERIOD_KEY = "nikas.lider.history_period.v1";
 const TELEMETRY_SNAPSHOT_KEY = "nikas.lider.telemetry_snapshot.v1";
 const DEFAULT_POLL_PERIOD_MS = 30_000;
@@ -351,10 +353,11 @@ const STATUS_REFRESH_MS = 15_000;
 const HISTORY_MAX_POINTS_PER_SERIES = 360;
 const HISTORY_REQUEST_TIMEOUT_MS = 60_000;
 const HISTORY_REQUEST_CONCURRENCY = 2;
-const HISTORY_COLORS = ["#039bc5", "#ed8b00", "#7656c9"];
+const PHASES = ["A", "B", "C"];
+const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.14";
+const LIDER_UI_VERSION = "0.8.15";
 const PANEL_TITLE = "Электросеть";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
 const VALID_VIEWS = new Set(["overview", "before", "after", "history", "diagnostics"]);
@@ -387,6 +390,8 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._loading = true;
     const storedView = localStorage.getItem(VIEW_KEY) || "overview";
     this._view = VALID_VIEWS.has(storedView) ? storedView : "overview";
+    const storedLayout = localStorage.getItem(LAYOUT_KEY);
+    this._layoutMode = ["phone", "desktop"].includes(storedLayout) ? storedLayout : "auto";
     this._zoom = this._loadZoom();
     this._gesture = null;
     this._lastTwoTap = 0;
@@ -401,6 +406,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._historyMountToken = 0;
     this._historyLoadingKey = null;
     this._historyLoads = new Map();
+    this._overviewHistory = null;
     this._telemetrySnapshot = this._loadTelemetrySnapshot();
     this._statusTimer = null;
     this._renderedView = null;
@@ -408,7 +414,10 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._viewCache = new Map();
     this._historyMountedPeriod = null;
     this._updateFrame = null;
-    this._resizeHandler = () => this._applyTransform();
+    this._resizeHandler = () => {
+      this._applyLayout();
+      this._applyTransform();
+    };
     this._returnRoute = null;
     this._removeShellBoundaryGuard = null;
     this._refreshButton = null;
@@ -449,6 +458,16 @@ class LiderVoltageControlPanel extends HTMLElement {
 
   connectedCallback() {
     if (!this._mounted) this._mount();
+    this._removeShellBoundaryGuard ??= createNikasShellScrollBoundaryGuard({
+      host: this,
+      viewport: this._viewport,
+    });
+    if (typeof ResizeObserver === "function") {
+      this._layoutResize ??= new ResizeObserver(this._resizeHandler);
+      this._layoutResize.observe(this);
+    }
+    this._applyLayout();
+    this._loadOverviewHistory();
     this._applyRefreshState();
     this._startStatusTimer();
     window.removeEventListener("resize", this._resizeHandler);
@@ -469,6 +488,8 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._refreshState = "idle";
     this._applyRefreshState();
     this._historyMountToken += 1;
+    this._overviewHistory = null;
+    this._layoutResize?.disconnect();
     window.removeEventListener("resize", this._resizeHandler);
     this._removeShellBoundaryGuard?.();
     this._removeShellBoundaryGuard = null;
@@ -586,17 +607,17 @@ class LiderVoltageControlPanel extends HTMLElement {
       '<div class="app">' +
         '<header class="header">' +
           '<button class="shell-button menu" type="button" aria-label="Меню Home Assistant"><ha-icon icon="mdi:menu"></ha-icon></button>' +
-          '<button class="title title-return" type="button" aria-label="' + PANEL_TITLE + ' — вернуться в базовую панель NikaS" aria-describedby="lider-version"><strong>' + PANEL_TITLE + '</strong><small id="lider-version">UI v' + LIDER_UI_VERSION + ' / —</small></button>' +
+          '<button class="title title-return" type="button" aria-label="' + PANEL_TITLE + ' — вернуться в базовую панель NikaS" aria-describedby="lider-version"><strong class="compact-title">' + PANEL_TITLE + '</strong><small id="lider-version">UI v' + LIDER_UI_VERSION + ' / —</small><span class="desktop-brand"><ha-icon icon="mdi:home-assistant" aria-hidden="true"></ha-icon>Home Assistant NikaS</span></button>' +
           '<button class="shell-button refresh" type="button" aria-label="Обновить" aria-busy="false"><ha-icon icon="mdi:refresh"></ha-icon></button>' +
         '</header>' +
         '<main class="viewport">' +
           '<section class="canvas"></section>' +
         '</main>' +
-        '<nav class="tabs">' +
+        '<nav class="tabs" aria-label="Разделы Электросети">' +
           this._tabButton("overview", "mdi:home-outline", "Обзор") +
           this._tabButton("before", "mdi:arrow-right-bold", "До LIDER") +
           this._tabButton("after", "mdi:arrow-right-bold", "После") +
-          this._tabButton("history", "mdi:chart-line", "Статистика") +
+          this._tabButton("history", "mdi:chart-line", "Стат.", "Статистика") +
           this._tabButton("diagnostics", "mdi:stethoscope", "Диагн.", "Диагностика") +
         '</nav>' +
         '<div class="refresh-feedback" role="status" aria-live="polite"></div>' +
@@ -612,6 +633,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._toast = this.shadowRoot.querySelector(".zoom-toast");
     this._refreshButton = this.shadowRoot.querySelector(".refresh");
     this._refreshStatus = this.shadowRoot.querySelector(".refresh-feedback");
+    this._tabs = this.shadowRoot.querySelector(".tabs");
 
     this.shadowRoot.querySelector(".menu").addEventListener("click", () => {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
@@ -620,16 +642,9 @@ class LiderVoltageControlPanel extends HTMLElement {
     this.shadowRoot.querySelector(".title-return").addEventListener("click", () => {
       navigateNikasShell(this._returnRoute || SAFE_DEFAULT_ROUTE);
     });
-    this.shadowRoot.querySelector(".tabs").addEventListener("click", (event) => {
+    this._tabs.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-view]");
-      if (!button || button.dataset.view === this._view) return;
-      this._view = button.dataset.view;
-      localStorage.setItem(VIEW_KEY, this._view);
-      this._zoom.x = 0;
-      this._zoom.y = 0;
-      this._saveZoom();
-      this._viewport.scrollTo({ left: 0, top: 0 });
-      this._renderContent();
+      if (button) this._selectView(button.dataset.view);
     });
     this._canvas.addEventListener("click", (event) => {
       if (Date.now() < this._suppressClicksUntil) {
@@ -642,6 +657,18 @@ class LiderVoltageControlPanel extends HTMLElement {
         this._historyPeriod = periodButton.dataset.historyPeriod;
         localStorage.setItem(HISTORY_PERIOD_KEY, this._historyPeriod);
         this._updateHistoryPeriod();
+        return;
+      }
+      if (event.target.closest("[data-overview-journal]")) {
+        this._historyPeriod = "24h";
+        localStorage.setItem(HISTORY_PERIOD_KEY, this._historyPeriod);
+        this._selectView("history");
+        this._canvas.querySelector("h1")?.focus({ preventScroll: true });
+        return;
+      }
+      const layoutButton = event.target.closest("[data-layout-choice]");
+      if (layoutButton) {
+        this._setLayoutMode(layoutButton.dataset.layoutChoice);
         return;
       }
       const target = event.target.closest("[data-entity]");
@@ -672,12 +699,61 @@ class LiderVoltageControlPanel extends HTMLElement {
       host: this,
       viewport: this._viewport,
     });
+    this._applyLayout();
     this._renderContent();
+  }
+
+  _selectView(view) {
+    if (!VALID_VIEWS.has(view) || view === this._view) return;
+    this._view = view;
+    localStorage.setItem(VIEW_KEY, view);
+    this._zoom.x = 0;
+    this._zoom.y = 0;
+    this._saveZoom();
+    this._viewport.scrollTo({ left: 0, top: 0 });
+    this._renderContent();
+  }
+
+  _setLayoutMode(mode) {
+    if (!["phone", "desktop"].includes(mode)) return;
+    this._layoutMode = mode === this._layoutMode ? "auto" : mode;
+    try { localStorage.setItem(LAYOUT_KEY, this._layoutMode); } catch { /* Session only. */ }
+    this._applyLayout();
+    this._queueLiveUpdate();
+    this._applyTransform();
+  }
+
+  _applyLayout() {
+    const app = this._app;
+    if (!app || !this._tabs || !this._viewport || typeof app.clientWidth !== "number") return;
+    const wide = app.clientWidth >= DESKTOP_PANEL_WIDTH;
+    const layout = this._layoutMode === "phone" || (!wide && this._layoutMode === "auto")
+      ? "phone" : wide ? "wide" : "desktop";
+    if (app.dataset.layout === layout) return;
+    app.dataset.layout = layout;
+    const title = this.shadowRoot.querySelector(".title-return");
+    const menu = this.shadowRoot.querySelector(".menu");
+    const header = title.parentElement;
+    const focused = this.shadowRoot.activeElement;
+    if (layout === "wide") {
+      header.insertBefore(title, menu);
+      header.insertBefore(this._tabs, menu);
+    } else {
+      header.insertBefore(menu, title);
+      app.insertBefore(this._tabs, layout === "phone" ? this._refreshStatus : this._viewport);
+    }
+    title.setAttribute("aria-label", layout === "wide"
+      ? "Home Assistant NikaS — вернуться в базовую панель"
+      : PANEL_TITLE + " — вернуться в базовую панель NikaS");
+    if (focused && this.shadowRoot.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
   _tabButton(view, icon, label, accessibleLabel = label) {
     return '<button data-view="' + view + '" aria-label="' + escapeHtml(accessibleLabel) + '">' +
-      '<ha-icon icon="' + icon + '"></ha-icon><small>' + escapeHtml(label) + '</small></button>';
+      '<ha-icon icon="' + icon + '" aria-hidden="true"></ha-icon>' +
+      (label === accessibleLabel ? '<small>' + escapeHtml(label) + '</small>'
+        : '<small class="tab-compact">' + escapeHtml(label) + '</small><small class="tab-wide">' +
+          escapeHtml(accessibleLabel) + '</small>') + '</button>';
   }
 
   _syncHeaderVersion() {
@@ -685,6 +761,8 @@ class LiderVoltageControlPanel extends HTMLElement {
     const integrationVersion = this._panel?.config?.integration_version || "—";
     const text = `UI v${LIDER_UI_VERSION} / ${integrationVersion}`;
     if (this._versionCaption.textContent !== text) this._versionCaption.textContent = text;
+    const title = this._versionCaption.parentElement;
+    if (title && title.title !== text) title.title = text;
   }
 
   _syncColorMode() {
@@ -715,15 +793,19 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._renderedView = this._view;
     this._renderedLoading = this._loading;
     this.shadowRoot.querySelectorAll(".tabs button").forEach((button) => {
-      button.classList.toggle("active", button.dataset.view === this._view);
+      const active = button.dataset.view === this._view;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-current", active ? "page" : "false");
     });
     if (!this._loading && this._view === "history") {
+      this._syncHistoryPeriod();
       if (this._historyMountedPeriod !== this._historyPeriod || !this._historyCards.length) {
         requestAnimationFrame(() => this._mountHistoryCards());
       } else {
         this._historyCards.forEach((card) => { card.hass = this._hass; });
       }
     }
+    this._loadOverviewHistory();
     this._queueLiveUpdate();
     requestAnimationFrame(() => this._applyTransform());
   }
@@ -759,6 +841,7 @@ class LiderVoltageControlPanel extends HTMLElement {
   async _performRefresh(view, historyPeriod) {
     const requests = [this._requestTelemetryRefresh()];
     if (view === "history") requests.push(this._reloadHistoryPeriod(historyPeriod));
+    if (view === "overview" && this._overviewHistory) requests.push(this._loadOverviewHistory(true));
     const results = await Promise.allSettled(requests);
     return results.every((result) => result.status === "fulfilled" && result.value === true);
   }
@@ -855,6 +938,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       if (!this._loading && this._view === "history") {
         requestAnimationFrame(() => this._mountHistoryCards());
       }
+      this._loadOverviewHistory();
       return;
     }
     if (this._loading) return;
@@ -914,6 +998,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       return true;
     }
     if (current.nodeType !== Node.ELEMENT_NODE) return true;
+    if (current.hasAttribute?.("data-overview-plot") && next.hasAttribute?.("data-overview-plot")) return true;
     this._syncAttributes(current, next);
     let index = 0;
     while (index < next.childNodes.length) {
@@ -939,7 +1024,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     const freshness = this._telemetryFreshness();
     if (current.dataset.connection === connection && current.dataset.freshness === freshness.key) return;
     const template = document.createElement("template");
-    template.innerHTML = this._connectionIndicators(this._view === "diagnostics", connection, freshness);
+    template.innerHTML = this._connectionIndicators(true, connection, freshness);
     this._patchExistingTree(current, template.content.firstElementChild);
   }
 
@@ -949,12 +1034,7 @@ class LiderVoltageControlPanel extends HTMLElement {
     this._historyMountedPeriod = null;
     this._historyLoadingKey = null;
     this._historyCards = [];
-    const labels = { "24h": "24 часа", "7d": "7 дней", "30d": "30 дней", "12m": "12 месяцев" };
-    this._canvas.querySelectorAll("[data-history-period]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.historyPeriod === this._historyPeriod);
-    });
-    const label = this._canvas.querySelector(".history-period-label");
-    if (label) label.textContent = labels[this._historyPeriod];
+    this._syncHistoryPeriod();
     this._canvas.querySelectorAll("[data-history-card]").forEach((host) => {
       const loading = document.createElement("div");
       loading.className = "history-loading";
@@ -962,6 +1042,17 @@ class LiderVoltageControlPanel extends HTMLElement {
       host.replaceChildren(loading);
     });
     return this._mountHistoryCards();
+  }
+
+  _syncHistoryPeriod() {
+    const labels = { "24h": "24 часа", "7d": "7 дней", "30d": "30 дней", "12m": "12 месяцев" };
+    this._canvas.querySelectorAll("[data-history-period]").forEach((button) => {
+      const active = button.dataset.historyPeriod === this._historyPeriod;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    const label = this._canvas.querySelector(".history-period-label");
+    if (label) label.textContent = labels[this._historyPeriod];
   }
 
   async _reloadHistoryPeriod(period = this._historyPeriod) {
@@ -977,56 +1068,68 @@ class LiderVoltageControlPanel extends HTMLElement {
 
   _overview() {
     return '<div class="page overview-page">' +
-      '<section class="installation">' +
-        '<div class="installation-header">' +
-          '<span class="installation-accent" aria-hidden="true"></span>' +
-          '<div class="scene-heading"><h1>Контроль электросети</h1>' +
-            '<p>Сеть → LIDER → дом</p></div>' +
-          this._connectionIndicators() +
+      '<header class="overview-heading">' +
+        '<div class="overview-title"><h1>' + PANEL_TITLE + '</h1>' +
+          '<p>Напряжение и нагрузка · LIDER</p></div>' +
+        this._connectionIndicators(true) +
+        '<div class="overview-actions">' +
+          '<button class="overview-journal" type="button" data-overview-journal>' +
+            '<ha-icon icon="mdi:clock-outline" aria-hidden="true"></ha-icon>' +
+            '<span class="journal-wide">Открыть журнал</span><span class="journal-compact">Журнал</span></button>' +
+          '<div class="layout-options" role="group" aria-label="Вид" title="Авто, когда обе кнопки выключены">' +
+            this._layoutButton("phone", "Телефон", "mdi:cellphone") +
+            this._layoutButton("desktop", "ПК", "mdi:monitor") +
+          '</div>' +
         '</div>' +
-        '<div class="installation-scene">' +
-          '<img class="installation-equipment" src="/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2" alt="Три стабилизатора LIDER PS-7500W-30 на стойке с внешним пофазным байпасом" loading="eager" decoding="sync">' +
-          this._scenePhase("A", "phase-a") +
-          this._scenePhase("B", "phase-b") +
-          this._scenePhase("C", "phase-c") +
-          '<div class="installation-caption"><span>LIDER PS-7500W-30 · 3 шт.</span><strong>Стойка 9-36 · пофазный байпас</strong></div>' +
-        '</div>' +
-      '</section>' +
-      this._lineCard() +
+      '</header>' +
+      '<div class="overview-grid">' +
+        '<section class="panel-card phase-card"><h2>Три фазы</h2><p>Замеры до и после стабилизаторов</p>' +
+          '<div class="phase-table" role="table" aria-label="Напряжение и входная мощность по фазам">' +
+            '<div class="phase-columns" role="row"><span role="columnheader">Фаза</span>' +
+              '<span role="columnheader">До LIDER</span><span role="columnheader">После LIDER</span>' +
+              '<span role="columnheader">Мощность на входе</span></div>' +
+            PHASES.map((phase) => this._overviewPhase(phase)).join("") +
+          '</div></section>' +
+        this._lineCard() +
+        '<section class="panel-card overview-history"><h2>Входное напряжение</h2><p>За последние 24 часа</p>' +
+          '<div data-overview-plot aria-live="polite" aria-busy="true"><div class="history-loading">Загрузка истории…</div></div></section>' +
+        '<section class="panel-card overview-equipment"><h2>Стабилизаторы</h2><p>LIDER PS-7500W-30 · 3 шт.</p>' +
+          '<div class="rack-photo"><img src="/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2" ' +
+            'alt="Три стабилизатора LIDER PS-7500W-30 на стойке с пофазным байпасом" loading="lazy"></div>' +
+          '<footer><span>Стойка 9-36</span><span>Пофазный байпас</span></footer></section>' +
+      '</div>' +
     '</div>';
   }
 
-  _scenePhase(phase, positionClass) {
-    const inputEntity = ENTITY_MAP.before[phase];
-    const outputEntity = ENTITY_MAP.after[phase];
-    return '<div class="scene-phase side-input ' + positionClass + '">' +
-        '<strong>Фаза ' + phase + ' · вход</strong>' +
-        '<div class="input-metrics">' +
-          this._scenePower(ENTITY_MAP.power[phase]) +
-          this._sceneReading("Напряжение", inputEntity, "before") +
-        '</div>' +
-      '</div>' +
-      '<div class="scene-phase side-output ' + positionClass + '">' +
-        '<strong>Фаза ' + phase + ' · выход</strong>' +
-        this._sceneReading("Напряжение", outputEntity, "quality") +
-      '</div>';
+  _layoutButton(mode, label, icon) {
+    return '<button type="button" data-layout-choice="' + mode + '" aria-label="' + label +
+      '" title="' + label + '" aria-pressed="' + (this._layoutMode === mode) +
+      '"><ha-icon icon="' + icon + '" aria-hidden="true"></ha-icon></button>';
+  }
+
+  _overviewPhase(phase) {
+    return '<div class="phase-row" role="row" data-phase="' + phase + '">' +
+      '<span role="rowheader"><strong class="phase-label">Фаза ' + phase + '</strong></span>' +
+      '<div role="cell">' + this._sceneReading("До LIDER", ENTITY_MAP.before[phase], "before") + '</div>' +
+      '<div role="cell">' + this._sceneReading("После LIDER", ENTITY_MAP.after[phase], "quality") + '</div>' +
+      '<div role="cell">' + this._scenePower(ENTITY_MAP.power[phase]) + '</div></div>';
   }
 
   _sceneReading(label, entityId, policy) {
     const reading = this._reading(entityId);
     const severity = this._readingSeverity(reading, policy);
-    return '<button class="scene-reading ' + severity + '" data-entity="' + entityId + '">' +
+    return '<button type="button" class="scene-reading ' + severity + '" data-entity="' + entityId + '">' +
       '<span>' + label + '</span><b>' +
       this._voltageText(reading) +
       '</b><small class="scene-quality">' +
-      (severity === "stale" ? this._severityLabel(severity) : "") +
+      (severity !== "normal" && severity !== "unavailable" ? this._severityLabel(severity) : "") +
     '</small></button>';
   }
 
   _scenePower(entityId) {
     const state = this._displayState(entityId);
     const stale = Boolean(state && this._stateQuality(state) === "stale");
-    return '<button class="scene-power' + (stale ? ' stale' : '') + '" data-entity="' + entityId + '">' +
+    return '<button type="button" class="scene-power' + (stale ? ' stale' : '') + '" data-entity="' + entityId + '">' +
       '<span>Мощность</span><b>' + this._stateText(entityId, false) + '</b>' +
       '<small class="scene-quality">' + (stale ? this._severityLabel("stale") : "") + '</small>' +
     '</button>';
@@ -1119,7 +1222,7 @@ class LiderVoltageControlPanel extends HTMLElement {
       ["12m", "12 месяцев"],
     ];
     return '<div class="page history-page">' +
-      '<section class="hero compact"><div class="hero-title"><h1>Статистика</h1></div>' +
+      '<section class="hero compact"><div class="hero-title"><h1 tabindex="-1">Статистика</h1></div>' +
       '<span class="badge neutral history-period-label">' + periods.find(([id]) => id === this._historyPeriod)[1] + '</span></section>' +
       '<section class="panel-card history-periods" aria-label="Период статистики">' +
         periods.map(([id, label]) => '<button data-history-period="' + id + '" class="' +
@@ -1145,6 +1248,48 @@ class LiderVoltageControlPanel extends HTMLElement {
     return '<section class="history-card-host" data-history-card="' + id + '">' +
       '<div class="history-loading">Загрузка истории…</div>' +
     '</section>';
+  }
+
+  _loadOverviewHistory(reload = false) {
+    if (this._view !== "overview" || this._loading) return;
+    const host = this._canvas?.querySelector?.("[data-overview-plot]");
+    if (!host) return;
+    let load = this._overviewHistory;
+    if (reload || !load) {
+      const end = new Date();
+      const start = new Date(end.getTime() - 24 * 3_600_000);
+      const config = this._historyCardConfigs({ hours: 24 })["before-voltage"];
+      const path = this._historyApiPath(start, end, config.entities.map(({ entity }) => entity));
+      load = { pending: true, html: '<div class="history-loading">Загрузка истории…</div>' };
+      this._overviewHistory = load;
+      this._renderOverviewHistory(load);
+      load.promise = this._historyRequest(path).then((history) => {
+        load.html = this._historyGraphHtml(config, this._historySeriesByEntity(history), start, end, true);
+        return true;
+      }).catch(() => {
+        load.html = '<div class="history-loading">История Recorder недоступна</div>';
+        return false;
+      }).finally(() => {
+        load.pending = false;
+        this._renderOverviewHistory(load);
+      });
+    } else {
+      this._renderOverviewHistory(load);
+    }
+    return load.promise;
+  }
+
+  _renderOverviewHistory(load) {
+    if (this._overviewHistory !== load || this._view !== "overview") return;
+    const plot = this._canvas?.querySelector("[data-overview-plot]");
+    if (!plot) return;
+    if (plot.getAttribute("aria-busy") !== String(load.pending)) {
+      plot.setAttribute("aria-busy", String(load.pending));
+    }
+    if (plot.liderHistoryHtml !== load.html) {
+      plot.innerHTML = load.html;
+      plot.liderHistoryHtml = load.html;
+    }
   }
 
   async _mountHistoryCards() {
@@ -1288,8 +1433,8 @@ class LiderVoltageControlPanel extends HTMLElement {
       if (!entityId) continue;
       result[entityId] = rawSeries.map((entry) => ({
         time: Date.parse(entry?.last_changed || entry?.last_updated || ""),
-        value: Number(entry?.state),
-      })).filter((entry) => Number.isFinite(entry.time) && Number.isFinite(entry.value));
+        value: entry?.state == null || String(entry.state).trim() === "" ? NaN : Number(entry.state),
+      })).filter((entry) => Number.isFinite(entry.time));
     }
     return result;
   }
@@ -1305,14 +1450,14 @@ class LiderVoltageControlPanel extends HTMLElement {
     return sampled;
   }
 
-  _historyGraphHtml(config, seriesByEntity, start, end) {
-    const series = config.entities.map((entry, index) => ({
+  _historyGraphHtml(config, seriesByEntity, start, end, overview = false) {
+    const series = config.entities.map((entry) => ({
       entity: entry.entity,
       name: entry.name,
-      color: HISTORY_COLORS[index % HISTORY_COLORS.length],
-      points: this._historySamplePoints(seriesByEntity[entry.entity] || []),
-    })).filter((entry) => entry.points.length);
-    const values = series.flatMap((entry) => entry.points.map((point) => point.value));
+      color: HISTORY_COLORS[entry.phase] || "var(--primary-color,#03a9d9)",
+      runs: this._historyRuns(seriesByEntity[entry.entity] || []),
+    })).filter((entry) => entry.runs.length);
+    const values = series.flatMap((entry) => entry.runs.flatMap((run) => run.map(({ value }) => value)));
     const unitEntity = config.entities.find((entry) =>
       this._hass?.states?.[entry.entity]?.attributes?.unit_of_measurement);
     const unit = this._displayUnit(this._hass?.states?.[unitEntity?.entity]
@@ -1328,27 +1473,51 @@ class LiderVoltageControlPanel extends HTMLElement {
     maximum += padding;
     const timeSpan = Math.max(1, end.getTime() - start.getTime());
     const valueSpan = Math.max(1e-9, maximum - minimum);
-    const polylines = series.map((entry) => {
-      const points = entry.points.map((point) => {
+    const polylines = series.flatMap((entry) => entry.runs.map((run) => {
+      const points = this._historySamplePoints(run).map((point) => {
         const x = 34 + Math.max(0, Math.min(1, (point.time - start.getTime()) / timeSpan)) * 582;
         const y = 18 + (1 - (point.value - minimum) / valueSpan) * 146;
         return x.toFixed(1) + "," + y.toFixed(1);
-      }).join(" ");
-      return '<polyline points="' + points + '" fill="none" stroke="' + entry.color +
-        '" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"></polyline>';
-    }).join("");
+      });
+      if (points.length === 1) {
+        const [x, y] = points[0].split(",");
+        return '<circle cx="' + x + '" cy="' + y + '" r="3" fill="' + entry.color + '"></circle>';
+      }
+      return '<polyline points="' + points.join(" ") + '" fill="none" stroke="' + entry.color +
+        '" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>';
+    })).join("");
     const legend = series.map((entry) => '<span><i style="--history-color:' + entry.color +
       '"></i>' + escapeHtml(entry.name) + '</span>').join("");
-    return '<article class="history-direct-card"><div class="history-chart-head"><h3>' +
+    const heading = '<div class="history-chart-head"><h3>' +
       escapeHtml(config.title) + '</h3><span>' + escapeHtml(this._historyValue(Math.min(...values), unit)) +
-      ' — ' + escapeHtml(this._historyValue(Math.max(...values), unit)) + '</span></div>' +
-      '<div class="history-plot"><svg viewBox="0 0 640 182" preserveAspectRatio="none" role="img" aria-label="' +
+      ' — ' + escapeHtml(this._historyValue(Math.max(...values), unit)) + '</span></div>';
+    const scale = [maximum, (minimum + maximum) / 2, minimum].map((value) =>
+      '<span>' + escapeHtml(this._historyValue(value, unit)) + '</span>').join("");
+    const legendHtml = '<div class="history-legend">' + legend + '</div>';
+    return '<article class="history-direct-card">' + (overview ? legendHtml : heading) +
+      '<div class="history-plot"><div class="history-scale" aria-hidden="true">' + scale + '</div>' +
+      '<svg viewBox="34 0 582 182" preserveAspectRatio="none" role="img" aria-label="' +
       escapeHtml(config.title) + '"><line x1="34" y1="18" x2="616" y2="18" class="history-grid-line"></line>' +
       '<line x1="34" y1="91" x2="616" y2="91" class="history-grid-line"></line>' +
       '<line x1="34" y1="164" x2="616" y2="164" class="history-grid-line"></line>' + polylines +
       '</svg></div><div class="history-time"><span>' + escapeHtml(this._historyDateLabel(start)) +
       '</span><span>' + escapeHtml(this._historyDateLabel(end)) + '</span></div>' +
-      '<div class="history-legend">' + legend + '</div></article>';
+      (overview ? "" : legendHtml) + '</article>';
+  }
+
+  _historyRuns(points) {
+    const runs = [];
+    let run = [];
+    for (const point of points) {
+      if (Number.isFinite(point.value)) {
+        run.push(point);
+      } else if (run.length) {
+        runs.push(run);
+        run = [];
+      }
+    }
+    if (run.length) runs.push(run);
+    return runs;
   }
 
   _historyValue(value, unit) {
@@ -1369,12 +1538,11 @@ class LiderVoltageControlPanel extends HTMLElement {
   }
 
   _historyCardConfigs(period) {
-    const phases = ["A", "B", "C"];
-    const entityList = (map, prefix) => phases
+    const entityList = (map, prefix) => PHASES
       .filter((phase) => map[phase] && !this._isGenerationEntity(map[phase]))
-      .map((phase) => ({ entity: map[phase], name: prefix + " " + phase }));
+      .map((phase) => ({ entity: map[phase], name: prefix + " " + phase, phase }));
     const afterRelated = (kind) => Object.fromEntries(
-      phases.map((phase) => [phase, this._relatedAfterEntity(phase, kind)])
+      PHASES.map((phase) => [phase, this._relatedAfterEntity(phase, kind)])
     );
     const graph = (title, entities) => ({ title, entities, hours: period.hours });
     const configs = {};
@@ -1521,8 +1689,8 @@ class LiderVoltageControlPanel extends HTMLElement {
   _lineCard() {
     const lineEntity = this._lineEntity();
     return '<section class="panel-card line-card">' +
-      '<div><span class="eyebrow">НЕОТКЛЮЧАЕМАЯ ЛИНИЯ</span><h2>Отдельный контроль</h2>' +
-      '<p>Вход UPS Котёл · Stark SolarPower</p></div>' +
+      '<div><h2>Неотключаемая линия</h2>' +
+      '<p>Вход ИБП «Котёл» · Stark SolarPower</p></div>' +
       this._metricCard("Напряжение", lineEntity, "quality") +
     '</section>';
   }
@@ -2022,23 +2190,11 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".refresh-feedback.visible{z-index:35;top:calc(66px + env(safe-area-inset-top,0px));right:calc(12px + env(safe-area-inset-right,0px));width:auto;height:auto;margin:0;padding:8px 12px;overflow:visible;clip-path:none;white-space:nowrap;border:1px solid color-mix(in srgb,var(--lider-error) 30%,var(--divider-color,#dfe3e8));border-radius:13px;background:color-mix(in srgb,var(--lider-error) 10%,var(--lider-card));box-shadow:0 5px 16px rgba(23,45,76,.08);color:var(--lider-error);font-size:12px;font-weight:700;pointer-events:none}",
       ".viewport{position:relative;z-index:1;min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:none;touch-action:pan-y;-webkit-overflow-scrolling:touch;overflow-anchor:none}",
       ".viewport.zoomed{overflow:hidden;overscroll-behavior:none;touch-action:none}",
-      ".viewport[data-view=\"overview\"]:not(.zoomed){overflow-y:hidden}",
       ".canvas{width:100%;max-width:1280px;height:100%;min-height:100%;margin:0 auto;transform-origin:0 0;will-change:transform;padding:12px 12px 20px}",
       ".page{width:min(100%,760px);margin:0 auto;display:grid;gap:9px}",
-      ".overview-page{height:100%;min-height:0;grid-template-rows:minmax(0,1fr) auto}",
       ".hero,.panel-card,.thresholds{border:1px solid var(--divider-color,#dfe3e8);background:var(--card-background-color,#fff);border-radius:22px;box-shadow:var(--ha-card-box-shadow,0 2px 8px rgba(0,0,0,.07))}",
       ".hero{min-height:110px;padding:16px;display:flex;align-items:center;justify-content:space-between;gap:12px}",
       ".hero.compact{min-height:80px;padding:12px 16px}",
-      ".installation{position:relative;min-height:576px;aspect-ratio:.70;padding:8px;border-radius:22px;overflow:hidden;border:1px solid var(--divider-color,#dfe3e8);background:color-mix(in srgb,var(--card-background-color,#fff) 95%,var(--primary-color,#03a9d9) 5%);box-shadow:var(--ha-card-box-shadow,0 2px 8px rgba(0,0,0,.09));display:grid;grid-template-rows:auto minmax(0,1fr);isolation:isolate}",
-      ".overview-page .installation{min-height:0;aspect-ratio:auto}",
-      ".installation-header{position:relative;min-width:0;overflow:hidden;padding:8px 6px 10px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}",
-      ".installation-accent{position:absolute;z-index:0;right:-44px;top:-74px;width:205px;height:205px;border-radius:50%;background:color-mix(in srgb,var(--primary-color,#03a9d9) 12%,var(--card-background-color,#fff));pointer-events:none}",
-      ".installation-scene{position:relative;min-height:0;overflow:hidden;border-radius:18px;background:#e7e6e1 url('/lider_voltage_control_panel/assets/lider-room-background-v1.webp?v=0.3.2') center center/cover no-repeat;isolation:isolate}",
-      ".installation-equipment{position:absolute;z-index:1;left:54%;bottom:1%;height:79%;width:auto;max-width:60%;object-fit:contain;transform:translateX(-50%);filter:drop-shadow(0 12px 13px rgba(26,31,35,.18));pointer-events:none;user-select:none}",
-      ".installation-scene:after{content:'';position:absolute;z-index:2;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.17),transparent 28%,transparent calc(100% - 100px),rgba(20,24,28,.64) calc(100% - 34px),rgba(20,24,28,.72));pointer-events:none}",
-      ".scene-heading{position:relative;z-index:2;min-width:0;color:var(--lider-text)}",
-      ".scene-heading h1{font-size:22px;line-height:1.02;margin-top:3px}",
-      ".scene-heading p{margin-top:3px;color:var(--lider-secondary);font-size:12px;line-height:1.2}",
       ".connection-status{position:relative;z-index:2;display:flex;align-items:center;gap:3px;--connection-color:var(--lider-unknown);--freshness-color:var(--lider-unknown)}",
       ".connection-status[data-connection=local]{--connection-color:var(--lider-good)}.connection-status[data-connection=offline]{--connection-color:var(--lider-warning)}",
       ".connection-status[data-freshness=fresh]{--freshness-color:var(--lider-good)}.connection-status[data-freshness=stale]{--freshness-color:var(--lider-warning)}",
@@ -2050,22 +2206,6 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".freshness-question{position:absolute;bottom:-3px;right:-5px;min-width:13px;border-radius:50%;background:var(--lider-card);font-size:12px;font-weight:700;line-height:13px;text-align:center}",
       ".connection-status-detail{flex-wrap:wrap;column-gap:14px;font-size:13px;font-weight:600}",
       ".connection-status-detail .connection-icon{padding-inline:4px}",
-      ".scene-phase{position:absolute;z-index:5;width:29%;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;padding:8px;border:1px solid var(--divider-color,#dfe3e8);border-radius:16px;background:var(--lider-card);color:var(--lider-text);box-shadow:0 5px 16px rgba(40,48,56,.14)}",
-      ".scene-phase.side-input{left:10px;width:31%}",
-      ".scene-phase.side-output{right:10px}",
-      ".scene-phase>strong{font-size:12px;line-height:1.15;text-align:center;text-wrap:balance}",
-      ".scene-phase.phase-a{top:40%}.scene-phase.phase-b{top:59%}.scene-phase.phase-c{top:78%}",
-      ".scene-phase.phase-a,.scene-phase.phase-b,.scene-phase.phase-c{transform:translateY(-50%)}",
-      ".input-metrics{min-width:0;display:grid;grid-template-columns:.92fr 1.08fr;gap:5px}",
-      ".scene-reading{min-width:0;border:0;border-radius:10px;padding:6px 4px;display:flex;flex-direction:column;gap:2px;align-items:center}",
-      ".scene-reading span,.scene-power span{max-width:100%;overflow-wrap:anywhere;text-align:center;font-size:12px;color:var(--lider-secondary)}",
-      ".scene-reading b{font-size:12px;white-space:nowrap}",
-      ".scene-quality{min-height:0;font-size:12px;line-height:1.05;text-align:center;white-space:normal;color:inherit}",
-      ".scene-power{min-width:0;border:0;border-radius:10px;padding:6px 3px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:color-mix(in srgb,var(--primary-color,#03a9d9) 8%,var(--lider-card))}",
-      ".scene-power b{font-size:12px;white-space:nowrap}",
-      ".installation-caption{position:absolute;z-index:4;left:16px;right:16px;bottom:13px;display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;color:#fff;text-shadow:0 2px 7px rgba(0,0,0,.8)}",
-      ".installation-caption span{font-size:12px;letter-spacing:.1em;font-weight:750}",
-      ".installation-caption strong{font-size:13px}.installation-caption span,.installation-caption strong{white-space:nowrap}",
       ".eyebrow{font-size:12px;letter-spacing:.1em;color:var(--secondary-text-color,#68737d);font-weight:750}",
       "h1,h2,p{margin:0}",
       "h1{font-size:25px;margin-top:5px}",
@@ -2102,7 +2242,6 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".history-empty{min-height:150px;margin-top:7px;display:grid;place-items:center;text-align:center;color:var(--secondary-text-color,#68737d);font-size:13px}",
       ".history-loading{min-height:150px;padding:18px;border:1px solid var(--divider-color,#dfe3e8);border-radius:20px;background:var(--card-background-color,#fff);display:grid;place-items:center;color:var(--secondary-text-color,#68737d);font-size:13px}",
       ".loading-page{min-height:100%;display:grid;grid-template-rows:minmax(420px,1fr) 124px auto;gap:12px}.loading-page>p{margin:0;text-align:center;color:var(--secondary-text-color,#68737d);font-size:13px;font-weight:600}.loading-skeleton{border:1px solid var(--divider-color,#dfe3e8);border-radius:24px;background:color-mix(in srgb,var(--primary-text-color,#17191c) 6%,var(--card-background-color,#fff))}.loading-scene{min-height:560px}.loading-line{min-height:124px}",
-      ".flow{text-align:center;color:var(--primary-color,#03a9d9);font-size:12px;letter-spacing:.08em;padding:1px}",
       ".line-card{display:grid;grid-template-columns:1fr 145px;align-items:center;gap:10px}",
       ".line-focus{display:grid;gap:7px;text-align:center}",
       ".thresholds{padding:11px}",
@@ -2137,13 +2276,91 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".zoom-toast.show{opacity:1;transform:translate(-50%,0)}",
       "@keyframes lider-refresh-spin{to{transform:rotate(360deg)}}",
       "@media (prefers-reduced-motion:reduce){.refresh.refresh-busy ha-icon{animation:none}.refresh.refresh-busy{box-shadow:inset 0 0 0 2px var(--primary-color,#03a9d9)}}",
-      "@media (max-width:560px){.scene-heading p{white-space:nowrap}.scene-phase.side-input{width:31%}.input-metrics{grid-template-columns:1fr;gap:3px}.side-input .scene-reading,.side-input .scene-power{padding:3px;gap:1px}.side-input .scene-reading span,.side-input .scene-power span{line-height:1.05}.side-input .scene-reading b,.side-input .scene-power b{line-height:1.15}.scene-phase.side-output{padding-block:7px;gap:4px}.side-output .scene-reading{padding:5px 3px}}",
-      "@media (max-height:700px){.viewport[data-view=\"overview\"]:not(.zoomed){overflow-y:auto}.overview-page{height:auto}.overview-page .installation{min-height:600px}}",
       "@container nikas-panel (min-width:600px){.canvas{padding-inline:16px}}",
       "@container nikas-panel (min-width:1024px){.canvas{padding-inline:24px}}",
-      "@container nikas-panel (max-width:560px){.installation-equipment{left:55%;bottom:1%;height:86%;max-width:62%}.installation-scene{display:grid;grid-template-columns:31% minmax(0,1fr) 29%;grid-template-rows:14% repeat(3,minmax(92px,1fr)) 38px;padding:4px 7px 0}.scene-phase{position:relative;left:auto;right:auto;width:100%;align-self:center;padding:3px 5px;gap:1px}.scene-phase.phase-a{top:auto;transform:none;grid-row:2}.scene-phase.phase-b{top:auto;transform:none;grid-row:3}.scene-phase.phase-c{top:auto;transform:none;grid-row:4}.scene-phase.side-input{grid-column:1;left:auto;width:100%}.scene-phase.side-output{grid-column:3;right:auto;width:100%;padding-block:4px;gap:2px}.input-metrics{grid-template-columns:1fr;grid-template-rows:repeat(2,minmax(0,1fr));gap:6px}.side-input .scene-reading,.side-input .scene-power{min-height:0;padding:1px;gap:0}.side-output .scene-reading{padding:3px 2px}.installation-caption{position:relative;grid-column:1/-1;grid-row:5;left:auto;right:auto;bottom:auto;align-self:center}.installation-caption span{font-size:12px}.installation-caption strong{font-size:12px}}",
-      "@container nikas-panel (max-width:420px){.canvas{padding:10px 10px 20px}.hero{padding:14px}.hero.compact{padding:10px 14px}.hero h1{font-size:22px}.installation{min-height:600px}.installation-header{padding:6px 2px 9px;gap:4px}.scene-heading h1{font-size:16px;overflow-wrap:anywhere}.scene-heading p{white-space:normal}.metric strong{font-size:18px}.line-card{grid-template-columns:1fr 128px}.badge{white-space:normal}.raw-row{grid-template-columns:minmax(96px,.75fr) minmax(0,1.25fr)}}",
-      "@container nikas-panel (max-width:359px){.header{grid-template-columns:48px minmax(0,1fr) 48px}.title-return{width:100%;padding-inline:8px}.title strong{font-size:20px}.title small{font-size:clamp(11px,calc((100cqi - 135px) * .055),12px)}.installation-scene{grid-template-columns:33% minmax(0,1fr) 32%}}",
+      "@container nikas-panel (max-width:420px){.canvas{padding:10px 10px 20px}.hero{padding:14px}.hero.compact{padding:10px 14px}.hero h1{font-size:22px}.metric strong{font-size:18px}.line-card{grid-template-columns:1fr 128px}.badge{white-space:normal}.raw-row{grid-template-columns:minmax(96px,.75fr) minmax(0,1.25fr)}}",
+      "@container nikas-panel (max-width:359px){.header{grid-template-columns:48px minmax(0,1fr) 48px}.title-return{width:100%;padding-inline:8px}.title strong{font-size:20px}.title small{font-size:clamp(11px,calc((100cqi - 135px) * .055),12px)}}",
+      ".desktop-brand{display:none}",
+      ".app[data-layout=desktop]{grid-template-rows:calc(60px + env(safe-area-inset-top,0px)) 64px minmax(0,1fr)}",
+      ".app[data-layout=wide]{grid-template-rows:calc(64px + env(safe-area-inset-top,0px)) minmax(0,1fr)}",
+      ".app[data-layout=wide] .header{grid-template-columns:max-content minmax(0,1fr) 44px 44px;gap:12px;background:var(--lider-card);padding-inline:max(12px,calc((100% - 1232px)/2))}",
+      ".app[data-layout=wide] .title-return{position:relative;display:flex;align-items:center;width:auto;padding:0 3px;border:0;border-radius:8px;background:transparent;box-shadow:none}",
+      ".app[data-layout=wide] .title-return:active{background:color-mix(in srgb,var(--lider-text) 8%,transparent)}",
+      ".app[data-layout=wide] .compact-title{display:none}",
+      ".app[data-layout=wide] #lider-version{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}",
+      ".app[data-layout=wide] .desktop-brand{display:flex;align-items:center;gap:9px;font-size:clamp(15px,1.36cqi,20px);font-weight:750;white-space:nowrap}",
+      ".desktop-brand ha-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:#4e606e;color:#fff;--mdc-icon-size:24px}",
+      ".app[data-layout=wide] .shell-button{border-radius:8px;box-shadow:none}",
+      ".app:is([data-layout=wide],[data-layout=desktop]) .tabs{border-block:0 1px solid var(--divider-color,#dfe3e8);padding-block:6px;box-shadow:none}",
+      ".app[data-layout=wide] .tabs{align-self:stretch;align-items:center;gap:3px;padding:0 0 0 10px;border:0;border-inline-start:1px solid var(--divider-color,#dfe3e8);background:transparent}",
+      ".app[data-layout=wide] .tabs button{position:relative;flex-direction:row;gap:6px;padding:3px 4px;height:46px;border-radius:8px}",
+      ".app[data-layout=wide] .tabs button ha-icon{--mdc-icon-size:19px;width:19px;height:19px;flex:0 0 19px}",
+      ".app[data-layout=wide] .tabs button small{flex:0 1 auto;font-size:clamp(11px,1.28cqi,13px)}",
+      ".app .tabs button.active{color:var(--lider-text);background:color-mix(in srgb,#ffca28 21%,var(--lider-card))}",
+      ".app[data-layout=wide] .tabs button.active::after{content:'';position:absolute;inset:auto 10px 0;height:2px;border-radius:3px;background:var(--lider-yellow)}",
+      ".tabs button .tab-wide{display:none}@container nikas-panel (min-width:1024px){.app[data-layout=wide] .tab-wide{display:block}.app[data-layout=wide] .tab-compact{display:none}}",
+      "@container nikas-panel (min-width:360px){.tabs button[data-view=history] .tab-wide{display:block}.tabs button[data-view=history] .tab-compact{display:none}}",
+      ".app[data-layout=phone] .canvas{max-width:560px}",
+      ".app:is([data-layout=wide],[data-layout=desktop]) .canvas{padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}",
+      ".app{--phase-a:#8c6400;--phase-b:#247545;--phase-c:#b23131;--lider-yellow:#8c6400;--divider:var(--divider-color,#dfe3e8)}",
+      ".app[data-color-mode=dark]{--phase-a:#f9ce55;--phase-b:#75cf8d;--phase-c:#ff8989;--lider-yellow:#ffca28}",
+      ".overview-page{width:100%;gap:14px}",
+      ".overview-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 14px;padding-block:6px}",
+      ".overview-heading .overview-title{flex:1 0 auto;min-width:0}",
+      ".overview-title h1{margin:0;font-size:clamp(24px,3.8cqi,40px);line-height:1.15}",
+      ".overview-title p,.overview-grid>section>p{margin:4px 0 0;color:var(--lider-secondary);font-size:13px;line-height:1.4}",
+      ".overview-heading .connection-status-detail{gap:4px 8px;font-size:12px}",
+      ".overview-heading .connection-icon,.overview-heading .freshness-indicator{border:1px solid var(--divider);border-radius:8px;background:var(--lider-card);padding:4px 7px;min-height:44px}",
+      ".overview-heading .connection-status ha-icon{--mdc-icon-size:17px;width:17px;height:17px}",
+      ".overview-actions,.layout-options{display:flex;align-items:center;gap:6px}",
+      ".overview-actions button{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}",
+      ".overview-journal{padding:5px 12px;border:1px solid #ffca28;border-radius:8px;background:#ffca28;color:#231802;font-size:13px;font-weight:700}",
+      ".overview-actions ha-icon{--mdc-icon-size:19px;width:19px;height:19px}",
+      ".layout-options button{width:44px;border:1px solid var(--divider);border-radius:8px;background:var(--lider-card)}",
+      ".layout-options button[aria-pressed=true]{border-color:var(--lider-yellow);background:color-mix(in srgb,#ffca28 24%,var(--lider-card))}",
+      ".journal-wide{display:none}.app[data-layout=wide] .journal-wide{display:inline}.app[data-layout=wide] .journal-compact{display:none}",
+      ".overview-grid{display:grid;gap:12px;grid-template-areas:'phases' 'line' 'history' 'equipment'}",
+      ".app[data-layout=wide] .overview-grid{grid-template-columns:minmax(0,2.2fr) minmax(240px,1fr);grid-template-areas:'phases line' 'phases equipment' 'history equipment';grid-template-rows:auto 1fr auto}",
+      ".overview-grid>.panel-card{min-width:0;border-radius:14px;box-shadow:none;padding:14px}",
+      ".overview-grid>.phase-card{grid-area:phases}",
+      ".overview-grid>.line-card{grid-area:line;grid-template-columns:minmax(0,1fr) auto;align-content:space-between}",
+      ".app[data-layout=wide] .overview-grid>.line-card{grid-template-columns:1fr}",
+      ".overview-grid>.line-card p{margin-top:4px}",
+      ".overview-grid>.line-card .metric{min-height:52px;padding:5px 9px;width:100%}",
+      ".overview-grid>.line-card .metric-label{display:none}",
+      ".overview-grid>.line-card .metric strong{font-size:24px}",
+      ".app[data-layout=wide] .overview-grid>.line-card .metric{align-items:flex-start;width:max-content;max-width:100%}",
+      ".overview-grid>.overview-history{grid-area:history}",
+      ".overview-grid>.overview-equipment{grid-area:equipment;display:flex;flex-direction:column}",
+      ".rack-photo{display:grid;place-items:center;flex:1;margin-top:10px;padding:10px;background:color-mix(in srgb,#9a8265 11%,var(--lider-card));border-radius:10px}",
+      ".rack-photo img{display:block;width:auto;height:clamp(145px,32cqi,300px);max-width:100%;object-fit:contain}",
+      ".overview-equipment footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;margin-top:9px;font-size:12px;color:var(--lider-secondary)}",
+      ".phase-table{margin-top:10px;display:grid;gap:5px}",
+      ".phase-columns,.phase-row{display:grid;align-items:center;grid-template-columns:minmax(0,.82fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.12fr);gap:3px}",
+      ".phase-columns{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}",
+      ".phase-row{--phase:var(--phase-a);padding:4px 5px;border:1px solid var(--divider);border-inline-start:3px solid var(--phase);border-radius:8px}",
+      ".phase-row[data-phase=B]{--phase:var(--phase-b)}.phase-row[data-phase=C]{--phase:var(--phase-c)}",
+      ".phase-label{display:block;width:max-content;max-width:100%;padding:5px 4px;border-radius:5px;background:color-mix(in srgb,var(--phase) 13%,var(--lider-card));color:var(--phase);font-size:12px;white-space:nowrap}",
+      ".app[data-layout=wide] .phase-table{gap:0}",
+      ".app[data-layout=wide] .phase-columns{position:static;width:auto;height:auto;clip-path:none;white-space:normal;background:color-mix(in srgb,var(--lider-text) 5%,var(--lider-card));font-size:12px;font-weight:650;color:var(--lider-secondary);padding:9px 5px}",
+      ".app[data-layout=wide] .phase-row{border:0;border-bottom:1px solid var(--divider);border-radius:0;padding:5px}",
+      ".app[data-layout=wide] .phase-row:last-child{border-bottom:0}",
+      ".app[data-layout=wide] .phase-label{font-size:12px;padding:6px 9px}",
+      ".scene-reading,.scene-power{width:100%;min-width:0;min-height:44px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;padding:3px;border:1px solid transparent;border-radius:6px;background:transparent;text-align:start;cursor:pointer}",
+      ".scene-reading span,.scene-power span{color:var(--lider-secondary);font-size:12px}",
+      ".scene-reading b,.scene-power b{font-size:clamp(13px,3.65cqi,18px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}",
+      ".scene-quality{font-size:12px;line-height:1.15;overflow-wrap:anywhere}.scene-quality:empty{display:none}",
+      ".scene-reading.normal{background:transparent;color:var(--lider-text);border-color:transparent}",
+      ".app[data-layout=wide] :is(.scene-reading,.scene-power) span{display:none}",
+      ".app[data-layout=wide] :is(.scene-reading,.scene-power) b{font-size:clamp(18px,2cqi,24px)}",
+      ".app :is(.tabs button,.overview-actions button,.overview-grid button):focus-visible{outline:2px solid var(--primary-color,#027da5);outline-offset:-2px}",
+      ".overview-history .history-direct-card{border:0;border-radius:0;padding:0}",
+      ".overview-history .history-plot{height:clamp(120px,24cqi,195px)}",
+      ".history-plot{display:flex;gap:5px;align-items:stretch}",
+      ".history-plot .history-scale{display:flex;flex-direction:column;justify-content:space-between;flex:none;padding:10px 2px;color:var(--lider-secondary);font-size:12px;white-space:nowrap}",
+      ".history-plot svg{min-width:0}",
+      "@container nikas-panel (max-width:560px){.overview-heading .overview-title{flex-basis:100%}.overview-grid>.panel-card{padding:10px}.overview-heading .connection-status-detail{column-gap:5px}.overview-heading .connection-icon,.overview-heading .freshness-indicator{font-size:12px;min-height:34px}.overview-grid>.line-card .metric strong{font-size:21px}}",
+      "@container nikas-panel (max-width:359px){.phase-row{gap:2px;padding-inline:2px}.phase-label{padding-inline:3px}}",
     ].join("");
   }
 }
