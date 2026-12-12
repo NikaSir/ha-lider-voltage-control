@@ -3,7 +3,7 @@ kind: LiderVoltageControlContract
 metadata:
   id: lider.voltage_control
   title: Электросеть
-  version: 0.8.16
+  version: 0.8.17
 spec:
   read_only: true
   refresh_action:
@@ -85,7 +85,7 @@ spec:
   overview:
     status_indicators: [connection, freshness]
     desktop_composition: phase_comparison_table
-    phone_header: {status: icons_after_title, actions: right, rack_thumbnail_px: 94}
+    phone_header: {status: icons_after_title, actions: right_journal_above_layout_buttons, rack_thumbnail: between_title_and_actions}
     phone_composition: one_card_per_phase
     history_preview: {card: before-voltage, period: 24h}
     phase_colors: {A: yellow, B: green, C: red}

@@ -80,7 +80,9 @@ for (const marker of [
 }
 for (const marker of ["--phase-a:#8c6400", "--phase-b:#247545", "--phase-c:#b23131",
   ".app[data-layout=wide] .header", ".app[data-layout=phone] .canvas",
-  "--thumbnail-size:calc(2 * var(--layout-button-size) + var(--layout-button-gap))",
+  "--actions-width:calc(2 * var(--layout-button-size) + var(--layout-button-gap))",
+  "grid-template-areas:'title status rack actions' 'subtitle subtitle rack actions'",
+  ".app[data-layout=phone] .overview-actions{grid-area:actions;display:grid",
   ".app[data-layout=phone] .overview-heading .status-caption{display:none}",
 ]) {
   if (!styles.includes(marker)) throw new Error(`Required layout or phase style missing: ${marker}`);
