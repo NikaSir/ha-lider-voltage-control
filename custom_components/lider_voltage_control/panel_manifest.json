@@ -6,7 +6,7 @@
   "icon": "mdi:transmission-tower",
   "owner": "lider_voltage_control",
   "preferred_view": "overview",
-  "ui_version": "0.8.18",
+  "ui_version": "0.8.19",
   "template_version": "2.2",
   "module_url": "lider-voltage-control-panel.js",
   "frontend_delivery": {
@@ -64,9 +64,9 @@
       "compact_forced_desktop": "tabs_below_header",
       "phone_tabs": "bottom"
     },
-    "bottom_tabs": ["overview", "before", "after", "history"],
+    "bottom_tabs": ["overview", "before", "after", "history", "settings"],
     "bottom_tabs_single_row": true,
-    "bottom_tab_columns": 4,
+    "bottom_tab_columns": 5,
     "bottom_tab_min_height_px": 52,
     "bottom_icon_px": 26,
     "bottom_label_px": 12,
