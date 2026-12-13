@@ -89,6 +89,16 @@ for (const marker of ["--phase-a:#8c6400", "--phase-b:#247545", "--phase-c:#b231
   if (!styles.includes(marker)) throw new Error(`Required layout or phase style missing: ${marker}`);
 }
 
+if (!/\.app\[data-layout=wide\] \.desktop-brand\{[^}]*color:#000\}/.test(styles) ||
+    !styles.includes(".app[data-color-mode=dark] .desktop-brand{color:#fff}")) {
+  throw new Error("desktop brand text must use black in the light theme and white in the dark theme");
+}
+const wideHeader = styles.match(/\.app\[data-layout=wide\] \.header\{([^}]+)\}/)?.[1];
+if (!wideHeader?.includes("grid-template-columns:max-content minmax(0,1fr) 44px 44px") ||
+    wideHeader.includes("padding")) {
+  throw new Error("desktop header must flex the tabs and inherit fixed safe-area padding for the right actions");
+}
+
 panel._connectionState = () => "local";
 panel._telemetryFreshness = () => ({ key: "stale", label: "Данные устарели" });
 const reachableButStale = panel._overview();

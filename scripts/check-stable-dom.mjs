@@ -31,7 +31,7 @@ if ([...bundle.matchAll(/this\._tabButton\("/g)].length !== 5 || bundle.includes
 }
 
 for (const marker of [
-  'const LIDER_UI_VERSION = "0.8.21"',
+  'const LIDER_UI_VERSION = "0.8.23"',
   '.title{text-align:center;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;line-height:1.08}',
   '.title small{display:block;max-width:100%;white-space:nowrap;font-size:clamp(11px',
   'const NIKAS_SHELL_V2_VERSION = "2.1"',
@@ -230,9 +230,9 @@ if (frames.size !== 1) throw new Error("multiple hass updates must coalesce into
 flushFrames();
 if (livePatches !== 1) throw new Error("coalesced hass updates must patch the mounted DOM once");
 
-panel._versionCaption = { textContent: "UI v0.8.21 / —" };
-panel.panel = { config: { integration_version: "0.8.12-beta012" } };
-if (panel._versionCaption.textContent !== "UI v0.8.21 / 0.8.12-beta012") {
+panel._versionCaption = { textContent: "UI v0.8.23 / —" };
+panel.panel = { config: { integration_version: "0.8.12-beta014" } };
+if (panel._versionCaption.textContent !== "UI v0.8.23 / 0.8.12-beta014") {
   throw new Error("late panel config must update the full version line in place");
 }
 
