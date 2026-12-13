@@ -31,7 +31,7 @@ if ([...bundle.matchAll(/this\._tabButton\("/g)].length !== 5 || bundle.includes
 }
 
 for (const marker of [
-  'const LIDER_UI_VERSION = "0.8.21"',
+  'const LIDER_UI_VERSION = "0.8.22"',
   '.title{text-align:center;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;line-height:1.08}',
   '.title small{display:block;max-width:100%;white-space:nowrap;font-size:clamp(11px',
   'const NIKAS_SHELL_V2_VERSION = "2.1"',
@@ -230,9 +230,9 @@ if (frames.size !== 1) throw new Error("multiple hass updates must coalesce into
 flushFrames();
 if (livePatches !== 1) throw new Error("coalesced hass updates must patch the mounted DOM once");
 
-panel._versionCaption = { textContent: "UI v0.8.21 / —" };
-panel.panel = { config: { integration_version: "0.8.12-beta012" } };
-if (panel._versionCaption.textContent !== "UI v0.8.21 / 0.8.12-beta012") {
+panel._versionCaption = { textContent: "UI v0.8.22 / —" };
+panel.panel = { config: { integration_version: "0.8.12-beta013" } };
+if (panel._versionCaption.textContent !== "UI v0.8.22 / 0.8.12-beta013") {
   throw new Error("late panel config must update the full version line in place");
 }
 
@@ -653,4 +653,69 @@ if (panel._gesture || panel._suppressClicksUntil <= Date.now()) {
   throw new Error("completed pinch must clear the gesture and suppress its synthetic click");
 }
 
-console.log("Autonomous bundle, stable DOM, gestures, routing and five-tab shell verified");
+const statisticsPanel = new context.Panel();
+statisticsPanel._hass = {
+  locale: { language: "ru" },
+  config: { time_zone: "Europe/Moscow" },
+  states: { [phaseA]: { attributes: { unit_of_measurement: "V" } } },
+};
+const checkedAt = new Date("2026-12-13T10:05:00Z");
+const hourWindow = statisticsPanel._statisticsWindow("hour", checkedAt);
+assert.equal(hourWindow.boundaries.length, 721);
+assert.equal(new Date(hourWindow.boundaries.at(-1)).toISOString(), "2026-12-13T10:00:00.000Z");
+const hourRows = hourWindow.boundaries.slice(0, -1).flatMap((start, i) => {
+  if (i >= 400 && i < 438) return [];
+  return [{ start, end: hourWindow.boundaries[i + 1], min: i === 200 ? 0 : 225,
+    mean: 230, max: i === 500 ? 265 : 235 }];
+});
+const hourlySeries = statisticsPanel._statisticsSeries(hourRows, hourWindow.boundaries);
+assert.equal(hourlySeries.covered, 682);
+assert.deepEqual(Array.from(hourlySeries.runs, (run) => run.length), [400, 282]);
+assert.equal(hourlySeries.gaps[0].start, hourWindow.boundaries[400]);
+assert.equal(hourlySeries.gaps[0].end, hourWindow.boundaries[438]);
+const statsConfig = { title: "Напряжение", entities: [
+  { entity: phaseA, name: "Фаза A", phase: "A" },
+  { entity: "sensor.power_monitor_voltage_b", name: "Фаза B", phase: "B" },
+] };
+const hourHtml = statisticsPanel._historyGraphHtml(statsConfig, { [phaseA]: hourRows },
+  new Date(hourWindow.boundaries[0]), new Date(hourWindow.boundaries.at(-1)), false, hourWindow);
+assert.match(hourHtml, /0,0 В — 265,0 В/);
+assert.match(hourHtml, /Фаза A · 682 из 720 ч с данными · Пропуски/);
+assert.match(hourHtml, /Фаза B · 0 из 720 ч с данными/);
+assert.equal(hourHtml.match(/<polyline /g)?.length, 2);
+assert.match(hourHtml, /class="history-range-band"/);
+
+statisticsPanel._hass.config.time_zone = "Europe/Warsaw";
+const dayWindow = statisticsPanel._statisticsWindow("day", checkedAt);
+assert.equal(dayWindow.boundaries.length, 366);
+assert.equal(new Date(dayWindow.boundaries[0]).toISOString(), "2025-12-12T23:00:00.000Z");
+assert.equal(new Date(dayWindow.boundaries.at(-1)).toISOString(), "2026-12-12T23:00:00.000Z");
+const dstDurations = dayWindow.boundaries.slice(1).map((end, i) => (end - dayWindow.boundaries[i]) / 3_600_000);
+assert.ok(dstDurations.includes(23) && dstDurations.includes(25));
+const invalidDay = { start: dayWindow.boundaries[0], end: dayWindow.boundaries[1], min: null, mean: 220, max: 222 };
+assert.equal(statisticsPanel._statisticsSeries([invalidDay], dayWindow.boundaries).covered, 0);
+
+statisticsPanel._view = "history";
+statisticsPanel._historyPeriod = "12m";
+statisticsPanel._registryLoaded = true;
+statisticsPanel._historyCardConfigs = () => ({ voltage: statsConfig, power: statsConfig });
+const statisticsRequests = [];
+let rejectStatistics = false;
+statisticsPanel._hass.callWS = async (request) => {
+  statisticsRequests.push(request);
+  if (rejectStatistics) throw new Error("Recorder unavailable");
+  return {};
+};
+await Promise.all([statisticsPanel._mountHistoryCards(), statisticsPanel._mountHistoryCards()]);
+assert.equal(statisticsRequests.length, 1, "all cards and simultaneous mounts share one Recorder request");
+assert.equal(statisticsRequests[0].type, "recorder/statistics_during_period");
+assert.equal(statisticsRequests[0].period, "day");
+assert.equal(statisticsRequests[0].statistic_ids.length, 2, "query each series only once");
+assert.match(statisticsPanel._historyLoads.get("12m").cards.voltage.html, /Фаза A · 0 из \d+ дн. с данными/);
+rejectStatistics = true;
+statisticsPanel._historyPeriod = "30d";
+await statisticsPanel._mountHistoryCards();
+assert.equal(statisticsRequests[1].period, "hour");
+assert.equal(statisticsPanel._historyLoads.get("30d").cards.voltage.status, "error");
+
+console.log("Autonomous bundle, stable DOM, Recorder statistics, gestures, routing and five-tab shell verified");
