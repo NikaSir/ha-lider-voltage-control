@@ -6,7 +6,7 @@
   "icon": "mdi:transmission-tower",
   "owner": "lider_voltage_control",
   "preferred_view": "overview",
-  "ui_version": "0.8.21",
+  "ui_version": "0.8.23",
   "template_version": "2.2",
   "module_url": "lider-voltage-control-panel.js",
   "frontend_delivery": {
@@ -61,6 +61,8 @@
       "preference": "browser_local",
       "desktop_min_panel_width_px": 900,
       "desktop_header": "brand_tabs_menu_refresh",
+      "desktop_right_actions_anchor": "panel_inline_end",
+      "desktop_tab_tracks": "equal_flexible",
       "compact_forced_desktop": "tabs_below_header",
       "phone_tabs": "bottom"
     },

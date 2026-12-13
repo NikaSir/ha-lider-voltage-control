@@ -3,7 +3,7 @@ kind: LiderVoltageControlContract
 metadata:
   id: lider.voltage_control
   title: Электросеть
-  version: 0.8.21
+  version: 0.8.23
 spec:
   read_only: true
   refresh_action:
@@ -51,6 +51,7 @@ spec:
     work_viewport_scroll_chaining: false
   navigation:
     display_layout: {modes: [auto, phone, desktop], desktop_min_panel_width_px: 900, wide_tabs: header, phone_tabs: bottom}
+    desktop_header: {right_actions_anchor: panel_inline_end, tab_tracks: equal_flexible}
     primary_tabs: [overview, before, after, history, settings]
     primary_tab_icons: {history: "mdi:chart-bar", settings: "mdi:cog-outline"}
     bottom_tab_columns: 5

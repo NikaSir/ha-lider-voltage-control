@@ -359,7 +359,7 @@ const PHASES = ["A", "B", "C"];
 const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.21";
+const LIDER_UI_VERSION = "0.8.23";
 const PANEL_TITLE = "Электросеть";
 const RACK_IMAGE = "/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
@@ -2415,12 +2415,13 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".desktop-brand{display:none}",
       ".app[data-layout=desktop]{grid-template-rows:calc(60px + env(safe-area-inset-top,0px)) 64px minmax(0,1fr)}",
       ".app[data-layout=wide]{grid-template-rows:calc(64px + env(safe-area-inset-top,0px)) minmax(0,1fr)}",
-      ".app[data-layout=wide] .header{grid-template-columns:max-content minmax(0,1fr) 44px 44px;gap:12px;background:var(--lider-card);padding-inline:max(12px,calc((100% - 1232px)/2))}",
+      ".app[data-layout=wide] .header{grid-template-columns:max-content minmax(0,1fr) 44px 44px;gap:12px;background:var(--lider-card)}",
       ".app[data-layout=wide] .title-return{position:relative;display:flex;align-items:center;width:auto;padding:0 3px;border:0;border-radius:8px;background:transparent;box-shadow:none}",
       ".app[data-layout=wide] .title-return:active{background:color-mix(in srgb,var(--lider-text) 8%,transparent)}",
       ".app[data-layout=wide] .compact-title{display:none}",
       ".app[data-layout=wide] #lider-version{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}",
-      ".app[data-layout=wide] .desktop-brand{display:flex;align-items:center;gap:9px;font-size:clamp(15px,1.36cqi,20px);font-weight:750;white-space:nowrap}",
+      ".app[data-layout=wide] .desktop-brand{display:flex;align-items:center;gap:9px;font-size:clamp(15px,1.36cqi,20px);font-weight:750;white-space:nowrap;color:#000}",
+      ".app[data-color-mode=dark] .desktop-brand{color:#fff}",
       ".desktop-brand ha-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:#4e606e;color:#fff;--mdc-icon-size:24px}",
       ".app[data-layout=wide] .shell-button{border-radius:8px;box-shadow:none}",
       ".app:is([data-layout=wide],[data-layout=desktop]) .tabs{border-block:0 1px solid var(--divider-color,#dfe3e8);padding-block:6px;box-shadow:none}",
