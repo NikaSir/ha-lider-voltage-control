@@ -42,7 +42,7 @@ const PHASES = ["A", "B", "C"];
 const HISTORY_COLORS = { A: "var(--phase-a)", B: "var(--phase-b)", C: "var(--phase-c)" };
 const REFRESH_MIN_VISIBLE_MS = 900;
 const REFRESH_RESULT_VISIBLE_MS = 1_400;
-const LIDER_UI_VERSION = "0.8.21";
+const LIDER_UI_VERSION = "0.8.22";
 const PANEL_TITLE = "Электросеть";
 const RACK_IMAGE = "/lider_voltage_control_panel/assets/lider-rack-ps22w30-v2.webp?v=0.3.2";
 const SAFE_DEFAULT_ROUTE = "/home/overview";
@@ -1066,12 +1066,12 @@ class LiderVoltageControlPanel extends HTMLElement {
     const period = {
       "24h": { hours: 24 },
       "7d": { hours: 168 },
-      "30d": { hours: 720 },
-      "12m": { hours: 8760 },
+      "30d": { statistics: "hour" },
+      "12m": { statistics: "day" },
     }[this._historyPeriod];
     try {
-      if (typeof this._hass?.callApi !== "function") {
-        throw new Error("Home Assistant callApi is unavailable");
+      if (typeof this._hass?.[period.statistics ? "callWS" : "callApi"] !== "function") {
+        throw new Error("Home Assistant Recorder API is unavailable");
       }
       const configs = this._historyCardConfigs(period);
       if (!Object.keys(configs).length) throw new Error("No history entities are available");
@@ -1102,7 +1102,6 @@ class LiderVoltageControlPanel extends HTMLElement {
 
   _startHistoryLoad(loadKey, period, configs) {
     const end = new Date();
-    const start = new Date(end.getTime() - period.hours * 3_600_000);
     const entries = Object.entries(configs);
     const load = {
       key: loadKey,
@@ -1119,6 +1118,7 @@ class LiderVoltageControlPanel extends HTMLElement {
         this._renderHistoryLoad(load);
         try {
           const entityIds = [...new Set(config.entities.map((entry) => entry.entity).filter(Boolean))];
+          const start = new Date(end.getTime() - period.hours * 3_600_000);
           const historyPath = this._historyApiPath(start, end, entityIds);
           const series = this._historySeriesByEntity(await this._historyRequest(historyPath));
           card.html = this._historyGraphHtml(config, series, start, end);
@@ -1130,7 +1130,10 @@ class LiderVoltageControlPanel extends HTMLElement {
       }
     };
     const workerCount = Math.min(HISTORY_REQUEST_CONCURRENCY, entries.length);
-    load.promise = Promise.all(Array.from({ length: workerCount }, () => worker())).then(() => {
+    const request = period.statistics
+      ? this._loadStatisticsCards(entries, load, period.statistics, end)
+      : Promise.all(Array.from({ length: workerCount }, () => worker()));
+    load.promise = request.then(() => {
       load.status = "complete";
       if (this._historyLoads.get(loadKey) === load && this._historyPeriod === loadKey) {
         this._historyLoadingKey = null;
@@ -1140,6 +1143,88 @@ class LiderVoltageControlPanel extends HTMLElement {
       return load;
     });
     return load;
+  }
+
+  async _loadStatisticsCards(entries, load, period, now) {
+    try {
+      const window = this._statisticsWindow(period, now);
+      const ids = [...new Set(entries.flatMap(([, config]) => config.entities.map(({ entity }) => entity).filter(Boolean)))];
+      const data = await this._withHistoryTimeout(this._hass.callWS({
+        type: "recorder/statistics_during_period",
+        statistic_ids: ids,
+        start_time: new Date(window.boundaries[0]).toISOString(),
+        end_time: new Date(window.boundaries.at(-1) - 1).toISOString(),
+        period,
+        types: ["min", "mean", "max"],
+      }));
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error("Invalid Recorder statistics response");
+      }
+      for (const [id, config] of entries) {
+        const card = load.cards[id];
+        card.html = this._historyGraphHtml(config, data, new Date(window.boundaries[0]),
+          new Date(window.boundaries.at(-1)), false, window);
+        card.status = "ready";
+      }
+    } catch (_err) {
+      for (const card of Object.values(load.cards)) card.status = "error";
+    }
+  }
+
+  _statisticsWindow(period, now) {
+    const hour = 3_600_000;
+    // Give Recorder time to finish compiling the previous hour.
+    const cutoff = Math.floor((now.getTime() - 60_000) / hour) * hour;
+    const timeZone = this._hass?.config?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (period === "hour") {
+      return { period, timeZone, boundaries: Array.from({ length: 721 }, (_, i) => cutoff - (720 - i) * hour) };
+    }
+
+    const localDate = new Intl.DateTimeFormat("en", {
+      timeZone, calendar: "iso8601", numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit",
+    });
+    const dateKey = (time) => {
+      const fields = Object.fromEntries(localDate.formatToParts(time).map(({ type, value }) => [type, value]));
+      return fields.year + "-" + fields.month + "-" + fields.day;
+    };
+    const [year, month, day] = dateKey(cutoff).split("-").map(Number);
+    const lastDayOfMonthLastYear = new Date(Date.UTC(year - 1, month, 0)).getUTCDate();
+    const start = Date.UTC(year - 1, month - 1, Math.min(day, lastDayOfMonthLastYear));
+    const end = Date.UTC(year, month - 1, day);
+    const boundaries = [];
+    // Resolve local midnight for each calendar day, including 23/25-hour DST days.
+    for (let date = start; date <= end; date += 24 * hour) {
+      const target = new Date(date).toISOString().slice(0, 10);
+      let low = date - 24 * hour;
+      let high = date + 24 * hour;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (dateKey(mid) < target) low = mid + 1;
+        else high = mid;
+      }
+      if (low !== boundaries.at(-1)) boundaries.push(low);
+    }
+    return { period, timeZone, boundaries };
+  }
+
+  _statisticsSeries(rows, boundaries) {
+    const byStart = new Map((Array.isArray(rows) ? rows : []).map((row) => [row?.start, row]));
+    const points = [];
+    const gaps = [];
+    for (let i = 0; i < boundaries.length - 1; i += 1) {
+      const start = boundaries[i];
+      const end = boundaries[i + 1];
+      const row = byStart.get(start);
+      if (row?.end === end && [row.min, row.mean, row.max].every(Number.isFinite) && row.min <= row.max) {
+        points.push({ time: start, end, value: row.mean, min: row.min, max: row.max });
+      } else {
+        points.push({ time: start, value: NaN });
+        if (gaps.at(-1)?.end === start) gaps.at(-1).end = end;
+        else gaps.push({ start, end });
+      }
+    }
+    const runs = this._historyRuns(points);
+    return { runs, gaps, covered: runs.reduce((count, run) => count + run.length, 0) };
   }
 
   _renderHistoryLoad(load, mountToken = this._historyMountToken) {
@@ -1163,11 +1248,15 @@ class LiderVoltageControlPanel extends HTMLElement {
     if (load.status === "complete") this._historyMountedPeriod = load.key;
   }
 
-  async _historyRequest(historyPath) {
+  _historyRequest(historyPath) {
+    return this._withHistoryTimeout(this._hass.callApi("get", historyPath));
+  }
+
+  async _withHistoryTimeout(request) {
     let timeoutId = null;
     try {
       return await Promise.race([
-        this._hass.callApi("get", historyPath),
+        request,
         new Promise((_, reject) => {
           timeoutId = setTimeout(() => reject(new Error("Recorder history timeout")),
             HISTORY_REQUEST_TIMEOUT_MS);
@@ -1261,21 +1350,28 @@ class LiderVoltageControlPanel extends HTMLElement {
     return sampled;
   }
 
-  _historyGraphHtml(config, seriesByEntity, start, end, overview = false) {
-    const series = config.entities.map((entry) => ({
-      entity: entry.entity,
-      name: entry.name,
-      color: HISTORY_COLORS[entry.phase] || "var(--primary-color,#03a9d9)",
-      runs: this._historyRuns(this._historySamplePoints(seriesByEntity[entry.entity] || [])),
-    })).filter((entry) => entry.runs.length);
-    const values = series.flatMap((entry) => entry.runs.flatMap((run) => run.map(({ value }) => value)));
+  _historyGraphHtml(config, seriesByEntity, start, end, overview = false, statistics = null) {
+    const series = config.entities.map((entry) => {
+      const rows = seriesByEntity[entry.entity];
+      return {
+        name: entry.name,
+        hasSource: Boolean(entry.entity),
+        color: HISTORY_COLORS[entry.phase] || "var(--primary-color,#03a9d9)",
+        ...(statistics ? this._statisticsSeries(rows, statistics.boundaries)
+          : { runs: this._historyRuns(this._historySamplePoints(rows || [])) }),
+      };
+    }).filter((entry) => statistics || entry.runs.length);
+    const values = series.flatMap(({ runs }) => runs.flatMap((run) =>
+      run.flatMap((point) => statistics ? [point.min, point.max] : [point.value])));
     const unitEntity = config.entities.find((entry) =>
       this._hass?.states?.[entry.entity]?.attributes?.unit_of_measurement);
     const unit = this._displayUnit(this._hass?.states?.[unitEntity?.entity]
       ?.attributes?.unit_of_measurement || "");
+    const coverage = statistics ? this._statisticsCoverage(series, statistics) : "";
     if (!values.length) {
       return '<article class="history-direct-card"><div class="history-chart-head"><h3>' +
-        escapeHtml(config.title) + '</h3></div><div class="history-empty">Нет записей за выбранный период</div></article>';
+        escapeHtml(config.title) + '</h3></div><div class="history-empty">Нет записей за выбранный период</div>' +
+        coverage + '</article>';
     }
     const lowest = Math.min(...values);
     const highest = Math.max(...values);
@@ -1285,19 +1381,25 @@ class LiderVoltageControlPanel extends HTMLElement {
     const startTime = start.getTime();
     const timeSpan = Math.max(1, end.getTime() - startTime);
     const valueSpan = Math.max(1e-9, maximum - minimum);
+    const precision = statistics ? 2 : 1;
+    const x = (time) => (34 + Math.max(0, Math.min(1, (time - startTime) / timeSpan)) * 582).toFixed(precision);
+    const y = (value) => (18 + (1 - (value - minimum) / valueSpan) * 146).toFixed(precision);
     const polylines = series.flatMap((entry) => entry.runs.map((run) => {
-      const points = run.map((point) => {
-        const x = 34 + Math.max(0, Math.min(1, (point.time - startTime) / timeSpan)) * 582;
-        const y = 18 + (1 - (point.value - minimum) / valueSpan) * 146;
-        return x.toFixed(1) + "," + y.toFixed(1);
-      });
+      const points = run.flatMap((point) => statistics
+        ? [x(point.time) + "," + y(point.value), x(point.end) + "," + y(point.value)]
+        : [x(point.time) + "," + y(point.value)]);
       if (points.length === 1) {
-        const [x, y] = points[0].split(",");
-        return '<circle cx="' + x + '" cy="' + y + '" r="3" fill="' + entry.color + '"></circle>';
+        const [cx, cy] = points[0].split(",");
+        return '<circle cx="' + cx + '" cy="' + cy + '" r="3" fill="' + entry.color + '"></circle>';
       }
       return '<polyline points="' + points.join(" ") + '" fill="none" stroke="' + entry.color +
         '" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>';
     })).join("");
+    const bands = statistics ? series.map(({ color, runs }) => {
+      const path = runs.flatMap((run) => run.map(({ time, end, min, max }) =>
+        `M${x(time)} ${y(max)}H${x(end)}V${y(min)}H${x(time)}Z`)).join("");
+      return path ? '<path class="history-range-band" d="' + path + '" fill="' + color + '"></path>' : "";
+    }).join("") : "";
     const legend = series.map((entry) => '<span><i style="--history-color:' + entry.color +
       '"></i>' + escapeHtml(entry.name) + '</span>').join("");
     const heading = '<div class="history-chart-head"><h3>' +
@@ -1306,15 +1408,41 @@ class LiderVoltageControlPanel extends HTMLElement {
     const scale = [maximum, (minimum + maximum) / 2, minimum].map((value) =>
       '<span>' + escapeHtml(this._historyValue(value, unit)) + '</span>').join("");
     const legendHtml = '<div class="history-legend">' + legend + '</div>';
+    const dateLabel = statistics ? this._statisticsDateFormat(statistics).format : (value) => this._historyDateLabel(value);
     return '<article class="history-direct-card">' + (overview ? legendHtml : heading) +
       '<div class="history-plot"><div class="history-scale" aria-hidden="true">' + scale + '</div>' +
       '<svg viewBox="34 0 582 182" preserveAspectRatio="none" role="img" aria-label="' +
       escapeHtml(config.title) + '"><line x1="34" y1="18" x2="616" y2="18" class="history-grid-line"></line>' +
       '<line x1="34" y1="91" x2="616" y2="91" class="history-grid-line"></line>' +
-      '<line x1="34" y1="164" x2="616" y2="164" class="history-grid-line"></line>' + polylines +
-      '</svg></div><div class="history-time"><span>' + escapeHtml(this._historyDateLabel(start)) +
-      '</span><span>' + escapeHtml(this._historyDateLabel(end)) + '</span></div>' +
-      (overview ? "" : legendHtml) + '</article>';
+      '<line x1="34" y1="164" x2="616" y2="164" class="history-grid-line"></line>' + bands + polylines +
+      '</svg></div><div class="history-time"><span>' + escapeHtml(dateLabel(start)) +
+      '</span><span>' + escapeHtml(dateLabel(end)) + '</span></div>' +
+      (statistics ? '<p class="history-stat-note">Линия — среднее, полоса — мин./макс.</p>' + coverage
+        : overview ? "" : legendHtml) + '</article>';
+  }
+
+  _statisticsDateFormat({ period, timeZone }) {
+    return new Intl.DateTimeFormat(this._hass?.locale?.language || "ru", {
+      timeZone, day: "2-digit", month: "2-digit", year: "numeric",
+      ...(period === "hour" ? { hour: "2-digit", minute: "2-digit" } : {}),
+    });
+  }
+
+  _statisticsCoverage(series, statistics) {
+    const total = statistics.boundaries.length - 1;
+    const unit = statistics.period === "hour" ? "ч" : "дн.";
+    const dates = this._statisticsDateFormat(statistics);
+    const label = (time) => escapeHtml(dates.format(time));
+    const phases = series.map(({ name, color, hasSource, covered, gaps }) => {
+      const summary = '<i style="--history-color:' + color + '"></i>' + escapeHtml(name) +
+        ' · ' + covered + ' из ' + total + ' ' + unit + ' с данными';
+      if (!gaps.length || !hasSource) return '<div class="history-stat-full">' + summary +
+        (hasSource ? "" : " · Нет источника") + '</div>';
+      const ranges = gaps.map(({ start, end }) =>
+        '<li>С ' + label(start) + ' до ' + label(end) + '</li>').join("");
+      return '<details><summary>' + summary + ' · Пропуски</summary><ul>' + ranges + '</ul></details>';
+    }).join("");
+    return '<div class="history-stat-coverage">' + phases + '</div>';
   }
 
   _historyRuns(points) {
@@ -1351,8 +1479,12 @@ class LiderVoltageControlPanel extends HTMLElement {
 
   _historyCardConfigs(period) {
     const entityList = (map, prefix) => PHASES
-      .filter((phase) => map[phase] && !this._isGenerationEntity(map[phase]))
-      .map((phase) => ({ entity: map[phase], name: prefix + " " + phase, phase }));
+      .map((phase) => ({
+        entity: map[phase] && !this._isGenerationEntity(map[phase]) ? map[phase] : null,
+        name: prefix + " " + phase,
+        phase,
+      }))
+      .filter(({ entity }) => entity || period.statistics);
     const afterRelated = (kind) => Object.fromEntries(
       PHASES.map((phase) => [phase, this._relatedAfterEntity(phase, kind)])
     );
@@ -2053,6 +2185,9 @@ class LiderVoltageControlPanel extends HTMLElement {
       ".history-plot{height:182px;margin-top:7px;border-radius:11px;background:color-mix(in srgb,var(--primary-text-color,#17191c) 2.5%,var(--card-background-color,#fff));overflow:hidden}.history-plot svg{display:block;width:100%;height:100%}.history-grid-line{stroke:color-mix(in srgb,var(--divider-color,#dfe3e8) 80%,transparent);stroke-width:1}",
       ".history-time{display:flex;justify-content:space-between;gap:8px;margin-top:3px;color:var(--secondary-text-color,#68737d)}.history-time span{font-size:12px}",
       ".history-legend{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:7px}.history-legend span{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:650;color:var(--secondary-text-color,#68737d)}.history-legend i{width:10px;height:10px;border-radius:50%;background:var(--history-color);flex:0 0 auto}",
+      ".history-range-band{opacity:.26}.history-stat-note{margin:6px 0;color:var(--secondary-text-color);font-size:12px}",
+      ".history-stat-coverage{display:grid;gap:3px;margin-top:6px;font-size:12px}.history-stat-coverage i{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--history-color)}",
+      ".history-stat-coverage summary{cursor:pointer;min-height:44px;align-content:center;overflow-wrap:anywhere}.history-stat-coverage summary:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}.history-stat-coverage ul{margin:0 0 6px;padding-inline-start:24px}.history-stat-full{padding:4px 0}",
       ".history-empty{min-height:150px;margin-top:7px;display:grid;place-items:center;text-align:center;color:var(--secondary-text-color,#68737d);font-size:13px}",
       ".history-loading{min-height:150px;padding:18px;border:1px solid var(--divider-color,#dfe3e8);border-radius:20px;background:var(--card-background-color,#fff);display:grid;place-items:center;color:var(--secondary-text-color,#68737d);font-size:13px}",
       ".loading-page{min-height:100%;display:grid;grid-template-rows:minmax(420px,1fr) 124px auto;gap:12px}.loading-page>p{margin:0;text-align:center;color:var(--secondary-text-color,#68737d);font-size:13px;font-weight:600}.loading-skeleton{border:1px solid var(--divider-color,#dfe3e8);border-radius:24px;background:color-mix(in srgb,var(--primary-text-color,#17191c) 6%,var(--card-background-color,#fff))}.loading-scene{min-height:560px}.loading-line{min-height:124px}",
