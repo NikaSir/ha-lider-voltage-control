@@ -1,0 +1,11 @@
+{
+  "name": "ha-lider-voltage-control",
+  "version": "0.8.12-beta015",
+  "private": true,
+  "scripts": {
+    "test:browser": "node tests/panel_browser.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}
